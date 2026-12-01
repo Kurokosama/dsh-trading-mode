@@ -5374,6 +5374,38 @@ await check('totals: the day is put next to the index instead of beside a bare p
   return 'day versus the index';
 });
 
+await check('recurring buys: one press records one owed month, not the whole backlog', async () => {
+  const { dcaOwedMonth, dcaMissed, dcaState, CSS: css, ZH } = internals;
+  const jan = new Date(2027, 0, 15, 9, 0, 0);
+  // The period a press records is the oldest one still owed.
+  assert(dcaOwedMonth({ lastMonth: '2026-09' }, jan) === '2026-10', `the oldest owed month is wrong: ${dcaOwedMonth({ lastMonth: '2026-09' }, jan)}`);
+  assert(dcaOwedMonth({ lastMonth: '2026-12' }, jan) === '2027-01', 'a year boundary breaks the counter');
+  assert(dcaOwedMonth({ lastMonth: '2026-11' }, jan) === '2026-12', 'one month behind must advance by one');
+  assert(dcaOwedMonth({ lastMonth: '' }, jan) === '2027-01', 'a never-recorded plan records this month');
+  assert(dcaOwedMonth({ lastMonth: 'garbage' }, jan) === '2027-01', 'a broken cursor falls back to this month');
+  assert(dcaOwedMonth({ lastMonth: '2027-03' }, jan) === '2027-01', 'a future cursor must not record backwards');
+  assert(dcaOwedMonth({}, new Date(jan.getTime())) === '2027-01', 'the clock accepts a timestamp');
+
+  // Consequence: a four-month backlog takes four presses (4 → 3 → 2 → 1 → 0).
+  const plan = { symbol: 'VTI', market: 'US', amount: 150, day: 1, lastMonth: '2026-09' };
+  const owed = [dcaMissed(plan, jan)];
+  let cursor = plan.lastMonth;
+  for (let press = 0; press < 4; press += 1) {
+    cursor = dcaOwedMonth({ lastMonth: cursor }, jan);
+    owed.push(dcaMissed({ lastMonth: cursor }, jan));
+  }
+  assert(owed[0] === 4, `the backlog starts wrong: ${owed[0]}`);
+  assert(owed[1] === 3 && owed[2] === 2 && owed[3] === 1 && owed[4] === 0, `the countdown is wrong: ${owed.join(',')}`);
+  assert(dcaState(plan, jan).missed === 4, 'the chip does not read the same backlog');
+
+  // Source shape: the handler stamps the owed month, not the current one.
+  const source = String(internals.DcaCard);
+  assert(source.includes('dcaOwedMonth(plan, now)'), 'the record button still stamps the current month');
+  // 跳过本月 is a different decision: it clears everything up to today on purpose.
+  assert(source.includes('const skip = (plan) => save(plans.map((p) => (p === plan ? Object.assign({}, p, { lastMonth: month }) : p)))'), 'skip must still clear the whole backlog');
+  return 'one press, one month';
+});
+
 console.log(`  ${passed}/${passed + failed} checks passed, ${failed} failed`);
 for (const line of failures) console.log(`  · ${line}`);
 report({ title: 'client', required: true, passed, failed, skipped: 0, skipReasons: [], failures, ok: failed === 0 });
