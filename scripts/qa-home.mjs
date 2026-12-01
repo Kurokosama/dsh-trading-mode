@@ -1118,18 +1118,32 @@ async function main() {
     const symbols = opts.symbol ? [String(opts.symbol).toUpperCase()] : ['GOOGL', 'SCHD', 'SOXX', 'VXUS', 'VTI', 'AAPL']
     const lang = langs[0] || 'zh'
     const theme = themes[0] || 'light'
-    const width = widths[0] || 1440
+    // A narrow panel reflows every card, and a symbol that renders at 1440
+    // can still break at 640 — the watchlist rows did exactly that. Audit every
+    // width the caller asked for, defaulting to the desktop one.
+    const auditWidths = widths && widths.length ? widths : [1440]
     const height = opts.height || 2400
-    const built = await buildApi(dataDir, lang, `qa-audit-${lang}`)
-    const server = await startServer({ api: built.api, lang, probe, earnings: opts.earnings })
-    const port = server.address().port
     let bad = 0
-    console.log('symbol  cards  clipped  crash  refused  verdict')
+    const total = symbols.length * auditWidths.length
+    console.log('symbol@width  cards  clipped  crash  refused  verdict')
     try {
-      for (const symbol of symbols) {
-        const url = `http://127.0.0.1:${port}/?theme=${theme}&probe=${encodeURIComponent(probe)}&open=detail&symbol=${encodeURIComponent(symbol)}`
-        const dump = await runChrome({ chrome, url, width, height, outPng: null, dumpDom: true, lang })
-        const metrics = parseMetrics(dump.dom)
+      for (const symbol of symbols) for (const width of auditWidths) {
+        // One identity (and therefore one request budget) per pair: the plugin's
+        // own limiter answers 429 once a dozen Chrome runs share the audit id, and
+        // a 429 would read as a rendering failure instead of a fixture artefact.
+        const built = await buildApi(dataDir, lang, `qa-audit-${lang}-${symbol}-${width}`)
+        const server = await startServer({ api: built.api, lang, probe, earnings: opts.earnings })
+        const port = server.address().port
+        let dump = null
+        let metrics = null
+        try {
+          const url = `http://127.0.0.1:${port}/?theme=${theme}&probe=${encodeURIComponent(probe)}&open=detail&symbol=${encodeURIComponent(symbol)}`
+          dump = await runChrome({ chrome, url, width, height, outPng: null, dumpDom: true, lang })
+          metrics = parseMetrics(dump.dom)
+        } finally {
+          await new Promise((resolve) => server.close(resolve))
+          built.api.dispose()
+        }
         const cards = metrics ? (metrics.cards || []).length : 0
         const clipped = metrics ? (metrics.clipped || []).length : -1
         const crash = metrics && metrics.click ? Number(metrics.click.crash || 0) : -1
@@ -1139,14 +1153,13 @@ async function main() {
         const ok = Boolean(metrics) && !crash && !stray && cards >= 5 && clipped === 0 && refused === 0
         if (!ok) bad += 1
         console.log(
-          `${symbol.padEnd(7)}${String(cards).padStart(6)}${String(clipped).padStart(9)}${String(crash).padStart(7)}${String(refused).padStart(9)}  ${ok ? 'ok' : `FAIL${stray ? ` (opened ${opened || 'nothing'})` : ''}`}`,
+          `${`${symbol}@${width}`.padEnd(13)}${String(cards).padStart(6)}${String(clipped).padStart(9)}${String(crash).padStart(7)}${String(refused).padStart(9)}  ${ok ? 'ok' : `FAIL${stray ? ` (opened ${opened || 'nothing'})` : ''}`}`,
         )
       }
     } finally {
-      await new Promise((resolve) => server.close(resolve))
-      built.api.dispose()
+      // every pair closed its own server above
     }
-    console.log(bad ? `audit: ${bad} of ${symbols.length} symbols failed` : `audit: all ${symbols.length} symbols rendered`)
+    console.log(bad ? `audit: ${bad} of ${total} symbol-width pairs failed` : `audit: all ${total} symbol-width pairs rendered`)
     process.exitCode = bad ? 1 : 0
     return
   }
