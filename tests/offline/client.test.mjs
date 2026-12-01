@@ -4437,14 +4437,17 @@ await check('reads: two cards asking for the same path share one request', async
 
 await check('narrow rows: the name gets a line of its own instead of a sliver', () => {
   const { CSS: css } = internals;
-  // The 820px block that owns the row, not the first 820px media query in the sheet.
+  // One block owns the row: the 1100px one. A second copy would be a stale breakpoint.
   const at = css.indexOf("grid-template-areas: 'main tools' 'quote quote'");
   assert(at > -1, 'the narrow row never stacks');
-  const from = css.lastIndexOf('@media (max-width: 820px)', at);
+  assert(css.indexOf("grid-template-areas: 'main tools' 'quote quote'", at + 1) === -1, 'the row rules landed in two media blocks');
+  const from = css.lastIndexOf('@media (max-width: 1100px)', at);
+  assert(from > -1, 'the stacking block is not the 1100px one');
   const to = css.indexOf('@media', at);
   const block = css.slice(from, to);
   assert(block.includes("grid-template-areas: 'main tools' 'quote quote'"), 'the narrow row spends one line on three columns');
-  assert(/\.tm-row__main \{ grid-area: main; \}/.test(block), 'the identity cell is not pinned to the first line');
+  assert(/\.tm-row__main \{ grid-area: main;[^}]*flex-wrap: wrap/.test(block), 'the identity line is not pinned to the first line, or cannot give a long name its own line');
+  assert(/\.tm-row__name \{ flex: 1 1 auto; min-width: 0; \}/.test(block), 'the name cannot grow into the line it wrapped onto');
   assert(/\.tm-row__tools \{ grid-area: tools;/.test(block), 'the tools are not pinned to the first line');
   assert(/\.tm-row__quote \{ grid-area: quote;/.test(block), 'the numbers are not moved to their own line');
   assert(/\.tm-row__quote \{[^}]*justify-content: start/.test(block), 'the numbers line is not left-anchored beside the name');
@@ -4454,6 +4457,73 @@ await check('narrow rows: the name gets a line of its own instead of a sliver', 
   assert(/\.tm-row \{ display: grid; grid-template-columns: minmax\(0, 1fr\) max-content max-content;/.test(wide), 'the wide row lost its three columns');
   const wideRow = wide.slice(wide.lastIndexOf('.tm-row {'), wide.indexOf('}', wide.lastIndexOf('.tm-row {')));
   assert(!wideRow.includes('grid-template-areas'), `a grid area leaked into the wide row: ${wideRow}`);
+});
+
+await check('sales: a sale prices itself against the average and lands in a ledger', () => {
+  const { sellPosition, realizedTotals, sellDraftOf, readRealized, writeRealized } = internals;
+  // Half the position: the average never moves, because selling shares cannot
+  // change what the shares that stayed cost.
+  const half = sellPosition({ price: 100, shares: 10 }, 4, 130, 1700000000000);
+  assert(half && half.cost && half.cost.price === 100, 'the remaining position lost its average');
+  assert(Math.abs(half.cost.shares - 6) < 1e-9, `wrong remaining size: ${half && half.cost && half.cost.shares}`);
+  assert(half.entry.pnl === 120, `realized cash is wrong: ${half.entry.pnl}`);
+  assert(half.entry.shares === 4 && half.entry.price === 130 && half.entry.avg === 100, 'the ledger row does not describe the trade');
+  assert(half.entry.at === 1700000000000, 'the sale is not dated');
+  // The last share closes the position instead of leaving a zero-share ghost.
+  const all = sellPosition({ price: 100, shares: 10 }, 10, 90);
+  assert(all && all.cost === null, 'a full exit left a position behind');
+  assert(all.entry.pnl === -100, `a loss is not negative: ${all.entry.pnl}`);
+  // A sale can never exceed what is held, and a missing price is not a sale.
+  const clamped = sellPosition({ price: 5, shares: 2 }, 99, 6);
+  assert(clamped.entry.shares === 2, 'the sale oversold the position');
+  assert(sellPosition({ price: 5, shares: 2 }, 1, '') === null, 'an empty price sold something');
+  assert(sellPosition({ price: 5, shares: 2 }, 0, 6) === null, 'selling nothing made a ledger row');
+  assert(sellPosition(null, 1, 10) === null, 'a row without a position sold something');
+  // Fractional shares round to six places, so a partial sale cannot drift.
+  const tiny = sellPosition({ price: 0.5, shares: 1 }, 1 / 3, 0.5001);
+  assert(tiny.entry.shares === 0.333333, `sub-share precision lost: ${tiny.entry.shares}`);
+  assert(tiny.cost.shares === 0.666667, `the remainder drifted: ${tiny.cost.shares}`);
+  // The draft opens on the lazy answer: everything, at the price on screen.
+  const draft = sellDraftOf({ price: 12.5, shares: 3 }, { price: 14 });
+  assert(draft.shares === '3' && draft.price === '14', `the draft is not prefilled: ${JSON.stringify(draft)}`);
+  assert(sellDraftOf(null, null).shares === '', 'a row with no position prefilled a share count');
+  // Totals are per book: a second currency is a different question.
+  const ledger = [{ currency: 'USD', pnl: 120 }, { currency: 'USD', pnl: -20 }, { currency: 'CAD', pnl: 999 }];
+  const usd = realizedTotals(ledger, 'USD');
+  assert(usd.count === 2 && usd.pnl === 100, `totals are wrong: ${JSON.stringify(usd)}`);
+  assert(realizedTotals(ledger, 'JPY').count === 0, 'an empty book invented sales');
+  assert(realizedTotals(null, 'USD').pnl === 0, 'a missing ledger is not zero');
+  // Storage: junk lines are dropped on read, and the newest sale leads.
+  const store = new Map();
+  const previous = globalThis.window.localStorage;
+  globalThis.window.localStorage = {
+    getItem: (key) => (store.has(key) ? store.get(key) : null),
+    setItem: (key, value) => store.set(key, String(value)),
+    removeItem: (key) => store.delete(key),
+  };
+  try {
+    store.set('tm-realized', JSON.stringify([half.entry, { pnl: 'x' }, null, { shares: 1 }]));
+    const back = readRealized();
+    assert(back.length === 1 && back[0].pnl === 120, `junk survived the read: ${JSON.stringify(back)}`);
+    const many = Array.from({ length: 260 }, (_, i) => ({ shares: 1, pnl: i, currency: 'USD' }));
+    writeRealized(many);
+    const capped = readRealized();
+    assert(capped.length === 200, `the ledger did not cap itself: ${capped.length}`);
+    assert(capped[0].pnl === 0, 'the ledger dropped the newest sale');
+  } finally {
+    if (previous === undefined) delete globalThis.window.localStorage;
+    else globalThis.window.localStorage = previous;
+  }
+  // The UI hooks exist and the writer is wired to the store the chip reads.
+  const row = String(internals.WatchRow);
+  assert(row.includes('tm-row__sell'), 'the row has nowhere to record a sale');
+  assert(row.includes("t('Record the sale')"), 'the sale has no button');
+  assert(row.includes('sellPreview'), 'the row does not preview the sale before writing it');
+  const card = String(internals.WatchlistCard);
+  assert(card.includes('onSell: sellOne'), 'the row was never handed the sale writer');
+  assert(card.includes('tm-portfolio__realized'), 'the totals line never shows the realized cash');
+  assert(internals.CSS.includes('.tm-row__sell {'), 'the sale panel has no styling');
+  return 'sales ok';
 });
 
 console.log(`  ${passed}/${passed + failed} checks passed, ${failed} failed`);

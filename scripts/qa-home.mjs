@@ -93,6 +93,7 @@ const opts = {
   langs: [],
   themes: [],
   probe: '',
+  open: '',
   keepServer: false,
   serveOnly: false,
   help: false,
@@ -104,12 +105,13 @@ for (let i = 0; i < argv.length; i += 1) {
   else if (arg === '--lang') opts.langs.push(...String(argv[++i]).split(',').filter(Boolean))
   else if (arg === '--theme') opts.themes.push(...String(argv[++i]).split(',').filter(Boolean))
   else if (arg === '--probe') opts.probe = argv[++i]
+  else if (arg === '--open') opts.open = argv[++i]
   else if (arg === '--keep-server') opts.keepServer = true
   else if (arg === '--serve-only') opts.serveOnly = true
   else if (arg === '--help' || arg === '-h') opts.help = true
   else {
     console.error(`qa-home: unknown argument ${arg}`)
-    console.error('usage: node scripts/qa-home.mjs [--width N] [--height N] [--lang zh|en] [--theme light|dark] [--probe CSS] [--keep-server] [--serve-only]')
+    console.error('usage: node scripts/qa-home.mjs [--width N] [--height N] [--lang zh|en] [--theme light|dark] [--probe CSS] [--open cost] [--keep-server] [--serve-only]')
     process.exit(2)
   }
 }
@@ -313,7 +315,7 @@ function startServer({ api, lang, probe }) {
     // page mounts, so one server answers every width/theme combination.
     if (url.pathname === '/' || url.pathname === '/index.html') {
       const theme = url.searchParams.get('theme') === 'dark' ? 'dark' : 'light'
-      const body = homeHtml({ lang, theme, probe: url.searchParams.get('probe') ?? probe })
+      const body = homeHtml({ lang, theme, probe: url.searchParams.get('probe') ?? probe, open: url.searchParams.get('open') ?? '' })
       res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' })
       res.end(body)
       return
@@ -339,8 +341,15 @@ function startServer({ api, lang, probe }) {
  * module loader stub the DSH client provides, then the real `apply(ctx)` whose
  * registered `main` panel is what gets mounted — the same tree the host mounts.
  */
-function homeHtml({ lang, theme, probe }) {
-  const config = { lang, theme, probe: probe ? probe.split(',').map((s) => s.trim()).filter(Boolean) : [] }
+// A closed position, in the shape the panel's own writer leaves behind, so the
+// chip on the totals line renders from a real ledger instead of a constant.
+const REALIZED = [
+  { shares: 2, price: 300, avg: 250, pnl: 100, at: 1764585600000, key: 'US:GOOGL', symbol: 'GOOGL', market: 'US', currency: 'USD' },
+  { shares: 1, price: 120, avg: 150, pnl: -30, at: 1764672000000, key: 'US:UBER', symbol: 'UBER', market: 'US', currency: 'USD' },
+]
+
+function homeHtml({ lang, theme, probe, open }) {
+  const config = { lang, theme, open: open || '', probe: probe ? probe.split(',').map((s) => s.trim()).filter(Boolean) : [] }
   return `<!doctype html>
 <html lang="${lang}">
 <head>
@@ -357,6 +366,7 @@ function homeHtml({ lang, theme, probe }) {
   window.__QA_POSITIONS__ = ${JSON.stringify(POSITIONS)}
   window.__QA_ALERTS__ = ${JSON.stringify(ALERTS)}
   window.__QA_PLANS__ = ${JSON.stringify(DCA_PLANS)}
+  window.__QA_REALIZED__ = ${JSON.stringify(REALIZED)}
   // Every API call the panel makes, with its own start and duration: the panel's
   // load time is the shape of this list, not a number someone remembers.
   window.__QA_NET__ = []
@@ -414,6 +424,14 @@ function homeHtml({ lang, theme, probe }) {
     }
   }
 
+  // A ledger seeded the way a sale would leave it, so the totals line has its
+  // realized chip on screen without the fixture having to click through a trade.
+  try {
+    localStorage.setItem('tm-realized', JSON.stringify(window.__QA_REALIZED__ || []))
+  } catch (_) {
+    /* storage may be unavailable; the chip then has nothing to show */
+  }
+
   let mountRender = null
   const noop = () => () => {}
   const themeService = {
@@ -455,6 +473,47 @@ function homeHtml({ lang, theme, probe }) {
     } catch (error) {
       window.__QA_ERROR__ = 'render threw: ' + String((error && error.message) || error)
     }
+  }
+
+  // Optional interaction stage: some answers only exist after a click. The row's
+  // cost editor now also records a sale, so ?open=cost presses the P&L flag the
+  // way a reader would and the screenshot shows the panel they would get.
+  // React commits after this script returns, so the press waits for the first
+  // painted frame — otherwise querySelector finds an empty list and the run
+  // silently measures the closed state.
+  if (window.__QA__.open === 'cost' || window.__QA__.open === 'sell') {
+    setTimeout(() => {
+      const flag = document.querySelector('.tm-row__flag--pnl, .tm-row__flag--cost')
+      if (!flag) {
+        window.__QA_ERROR__ = window.__QA_ERROR__ || 'no row flag to open'
+        return
+      }
+      flag.click()
+      if (window.__QA__.open !== 'sell') return
+      // ?open=sell goes all the way: it presses the row's own record button and
+      // reads back both stores, so the write path is proven end to end in the
+      // real component rather than in a unit test's imagination.
+      setTimeout(() => {
+        const read = (key) => {
+          try {
+            return JSON.parse(localStorage.getItem(key) || 'null')
+          } catch (_) {
+            return null
+          }
+        }
+        const before = read('tm-realized')
+        const button = [...document.querySelectorAll('.tm-row__sell .tm-btn')].find((el) => !el.disabled)
+        if (button) button.click()
+        setTimeout(() => {
+          const after = read('tm-realized')
+          window.__QA_SALE__ = {
+            beforeLedger: (before || []).length,
+            afterLedger: (after || []).length,
+            newest: (after || [])[0] || null,
+          }
+        }, 250)
+      }, 350)
+    }, 400)
   }
 
   // ---------------------------------------------------------------- measurements
@@ -543,6 +602,9 @@ function homeHtml({ lang, theme, probe }) {
       .filter((el) => el.scrollWidth > el.clientWidth + 1 && (el.textContent || '').trim().length > 0)
       .map((el) => ({ ...describe(el), ...rect(el), scrollWidth: el.scrollWidth, path: path(el) }))
       .slice(0, 30)
+
+    // End-to-end sale, when the run asked for one.
+    out.sale = window.__QA_SALE__ || null
 
     // Named probes, asked for from the command line.
     out.probe = []
@@ -763,7 +825,7 @@ async function main() {
     ])
   }
 
-  const probe = opts.probe || '.tm-vs, .tm-card--overview > .tm-chips, .tm-card--overview .tm-index, .tm-jump a, .tm-row__name, .tm-dca__row, .tm-dca__state'
+  const probe = opts.probe || '.tm-vs, .tm-card--overview > .tm-chips, .tm-card--overview .tm-index, .tm-jump a, .tm-row__name, .tm-dca__row, .tm-dca__state, .tm-portfolio__realized, .tm-row__sell, .tm-row__sell-sum'
 
   // One API + server per language: the settings store answers in that language.
   const servers = new Map()
@@ -794,7 +856,7 @@ async function main() {
       for (const theme of themes) {
         const tag = `home-${width}-${lang}-${theme}`
         const png = path.join(OUT, `${tag}.png`)
-        const url = `http://127.0.0.1:${port}/?theme=${theme}&probe=${encodeURIComponent(probe)}`
+        const url = `http://127.0.0.1:${port}/?theme=${theme}&probe=${encodeURIComponent(probe)}${opts.open ? `&open=${encodeURIComponent(opts.open)}` : ''}`
         const dump = await runChrome({ chrome, url, width, height, outPng: null, dumpDom: true, lang })
         const metrics = parseMetrics(dump.dom)
         if (!dump.ok || !metrics) {
