@@ -112,7 +112,7 @@ for (let i = 0; i < argv.length; i += 1) {
   else if (arg === '--help' || arg === '-h') opts.help = true
   else {
     console.error(`qa-home: unknown argument ${arg}`)
-    console.error('usage: node scripts/qa-home.mjs [--width N] [--height N] [--lang zh|en] [--theme light|dark] [--probe CSS] [--open cost|sell|detail] [--keep-server] [--serve-only]')
+    console.error('usage: node scripts/qa-home.mjs [--width N] [--height N] [--lang zh|en] [--theme light|dark] [--probe CSS] [--open cost|sell|detail|realized] [--keep-server] [--serve-only]')
     process.exit(2)
   }
 }
@@ -345,8 +345,10 @@ function startServer({ api, lang, probe }) {
 // A closed position, in the shape the panel's own writer leaves behind, so the
 // chip on the totals line renders from a real ledger instead of a constant.
 const REALIZED = [
-  { shares: 2, price: 300, avg: 250, pnl: 100, at: 1764585600000, key: 'US:GOOGL', symbol: 'GOOGL', market: 'US', currency: 'USD' },
-  { shares: 1, price: 120, avg: 150, pnl: -30, at: 1764672000000, key: 'US:UBER', symbol: 'UBER', market: 'US', currency: 'USD' },
+  { shares: 2, price: 300, avg: 250, pnl: 100, at: Date.now() - 3 * 3_600_000, key: 'US:GOOGL', symbol: 'GOOGL', market: 'US', currency: 'USD' },
+  // Twenty days earlier, so the month list has two rows to prove: the ledger
+  // answers "when", not only "how much".
+  { shares: 1, price: 120, avg: 150, pnl: -30, at: Date.now() - 20 * 86_400_000, key: 'US:UBER', symbol: 'UBER', market: 'US', currency: 'USD' },
 ]
 
 function homeHtml({ lang, theme, probe, open }) {
@@ -514,6 +516,19 @@ function homeHtml({ lang, theme, probe, open }) {
           }
         }, 250)
       }, 350)
+    }, 400)
+  }
+
+  // ?open=realized presses the totals line's month toggle, which is the only
+  // way the folded list is on screen to measure.
+  if (window.__QA__.open === 'realized') {
+    setTimeout(() => {
+      const toggle = document.querySelector('.tm-portfolio__realized--more')
+      if (!toggle) {
+        window.__QA_ERROR__ = window.__QA_ERROR__ || 'no realized toggle to press'
+        return
+      }
+      toggle.click()
     }, 400)
   }
 
@@ -852,7 +867,7 @@ async function main() {
     ])
   }
 
-  const probe = opts.probe || '.tm-vs, .tm-card--overview > .tm-chips, .tm-card--overview .tm-index, .tm-jump a, .tm-row__name, .tm-dca__row, .tm-dca__state, .tm-portfolio__realized, .tm-row__sell, .tm-row__sell-sum'
+  const probe = opts.probe || '.tm-vs, .tm-card--overview > .tm-chips, .tm-card--overview .tm-index, .tm-jump a, .tm-row__name, .tm-dca__row, .tm-dca__state, .tm-portfolio__realized, .tm-portfolio__realized--more, .tm-realized-months, .tm-realized-months__row, .tm-row__sell, .tm-row__sell-sum'
 
   if (opts.serveOnly) {
     for (const lang of langs) {

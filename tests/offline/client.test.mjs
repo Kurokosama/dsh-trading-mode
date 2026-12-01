@@ -4612,6 +4612,36 @@ await check('earnings: the calendar arrives as one list and the panel indexes it
   return 'earnings index ok';
 });
 
+await check('sales: the ledger answers which month the money was made in', () => {
+  const nov3 = new Date(2026, 10, 3, 11, 0).getTime();
+  const nov28 = new Date(2026, 10, 28, 23, 50).getTime();
+  const dec1 = new Date(2026, 11, 1, 9, 15).getTime();
+  const ledger = [
+    { pnl: 100, at: nov3, currency: 'USD' },
+    { pnl: 12.5, at: nov28, currency: 'USD' },
+    { pnl: -30, at: dec1, currency: 'USD' },
+  ];
+  const months = internals.realizedMonths(ledger);
+  assert(months.length === 2, `expected two months, got ${months.length}`);
+  assert(months[0].month === '2026-12' && months[0].total === -30 && months[0].count === 1, `newest month wrong: ${JSON.stringify(months[0])}`);
+  assert(months[1].month === '2026-11' && months[1].total === 112.5 && months[1].count === 2, `older month wrong: ${JSON.stringify(months[1])}`);
+  assert(internals.realizedMonths(null).length === 0, 'a missing ledger must not throw');
+  assert(internals.realizedMonths([{ pnl: 'x', at: dec1 }, { pnl: 5 }]).length === 0, 'junk rows must be dropped');
+  assert(internals.realizedMonths([{ pnl: 4, at: 'nope' }]).length === 0, 'a row without a time has no month');
+  assert(internals.monthHeading('2026-12', 'zh') === '2026 年 12 月', 'the chinese month label is wrong');
+  assert(internals.monthHeading('2026-01', 'en') === '01/2026', 'the english month label is wrong');
+  assert(internals.monthHeading('nonsense', 'zh') === 'nonsense', 'a malformed month should pass through');
+  const source = String(internals.WatchlistCard);
+  assert(source.includes('tm-portfolio__realized--more'), 'the totals line lost its month toggle');
+  assert(source.includes('realizedMonths(realized)'), 'the month list is not built from the ledger');
+  assert(source.includes('monthHeading(row.month, lang)'), 'the month rows lost their label');
+  assert(source.includes('setShowMonths((value) => !value)'), 'clicking the toggle no longer folds the list');
+  assert(internals.ZH['By month'] === '按月', 'zh month toggle present');
+  assert(internals.ZH['{n} sales'] === '{n} 笔', 'zh sales count present');
+  assert(internals.ZH['Realized by month'] === '已实现盈亏（按月）', 'zh month tooltip present');
+  return 'realized months ok';
+});
+
 await check('events: the board asks only for the names it can show', async () => {
   // The board's default scope keeps mega caps and the reader's own names and
   // drops every other earnings row, so the market-wide calendar was downloaded
