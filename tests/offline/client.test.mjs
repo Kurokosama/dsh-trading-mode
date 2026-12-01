@@ -4545,6 +4545,37 @@ await check('sales: a sale prices itself against the average and lands in a ledg
   return 'sales ok';
 });
 
+await check('earnings: the calendar arrives as one list and the panel indexes it', async () => {
+  const { eventIndex, eventDaysOf, nextEarningsEvent, CSS } = internals;
+  const near = { symbol: 'AAPL', date: '2026-11-20' };
+  const far = { symbol: 'AAPL', date: '2026-12-20' };
+  const other = { symbol: 'MSFT', date: '2026-11-19' };
+  // The route ships a date-ordered list; the first row for a ticker is the
+  // nearest print, so a later row must not displace it.
+  const derived = eventIndex({ events: [other, near, far] });
+  assert(derived.AAPL === near, 'the nearest print did not win');
+  assert(derived.MSFT === other, 'a second ticker was lost');
+  // A window that still carries its own index is honoured, so an older host
+  // build keeps working after the route dropped the copy.
+  const shipped = { bySymbol: { AAPL: far }, events: [near] };
+  assert(eventIndex(shipped).AAPL === far, 'a shipped index was ignored');
+  assert(Object.keys(eventIndex(null)).length === 0, 'a missing window is not empty');
+  assert(Object.keys(eventIndex({ events: [{}, { symbol: '  ' }, null] })).length === 0, 'junk rows became keys');
+  assert(eventIndex({ events: [{ symbol: 'aapl', date: '2026-11-20' }] }).AAPL, 'tickers are not compared case-insensitively');
+  // The two lookups the page actually makes.
+  const next = nextEarningsEvent({ events: [near], today: '2026-11-13' }, 'aapl');
+  assert(next && next.event === near, 'the next print was not found in a list');
+  assert(next && next.days === 7, `the next print is the wrong distance away: ${next && next.days}`);
+  assert(nextEarningsEvent({ events: [] }, 'AAPL') === null, 'an empty window produced an event');
+  const days = eventDaysOf({ symbol: 'AAPL' }, { events: [near], today: '2026-11-13' });
+  assert(days === 7, `the badge counted the wrong number of days: ${days}`);
+  assert(eventDaysOf({ symbol: 'ZZZZ' }, { events: [near], today: '2026-11-13' }) === null, 'an unknown ticker got a badge');
+  // Nothing may read the dropped key directly any more.
+  const source = String(internals.HomeView);
+  assert(!source.includes('.bySymbol ?'), 'a read still expects the dropped index');
+  return 'earnings index ok';
+});
+
 console.log(`  ${passed}/${passed + failed} checks passed, ${failed} failed`);
 for (const line of failures) console.log(`  · ${line}`);
 report({ title: 'client', required: true, passed, failed, skipped: 0, skipReasons: [], failures, ok: failed === 0 });

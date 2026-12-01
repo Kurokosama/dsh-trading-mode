@@ -812,22 +812,25 @@ await suite.check('earnings: the calendar route answers, and a symbol filter kee
     const whole = await call(api, { method: 'GET', url: '/api/trading/earnings?days=21' });
     assert.equal(whole.status, 200, `the calendar route must answer, got ${whole.status}`);
     assert.equal(whole.payload.value.events.length, 2, 'no filter means the whole window');
+    // The keyed copy used to ride beside the list and made half of every answer a
+    // duplicate of the other half; the list is now the only shape on the wire.
+    assert(!('bySymbol' in whole.payload.value), 'the window still ships a second copy of every row');
 
     const one = await call(api, { method: 'GET', url: '/api/trading/earnings?days=21&symbol=aapl' });
     assert.equal(one.status, 200);
     assert.equal(one.payload.value.symbol, 'AAPL', 'the filter echoes the ticker it resolved');
     assert.equal(one.payload.value.events.length, 1, 'only the requested name is shipped');
     assert.equal(one.payload.value.events[0].symbol, 'AAPL');
-    assert.deepEqual(Object.keys(one.payload.value.bySymbol), ['AAPL'], 'bySymbol shrinks with the events');
+    assert(!('bySymbol' in one.payload.value), 'the filtered answer repeats the row as a keyed copy');
 
     const none = await call(api, { method: 'GET', url: '/api/trading/earnings?days=21&symbol=ZZZZ' });
     assert.equal(none.status, 200, 'an empty answer is not an error');
     assert.equal(none.payload.value.events.length, 0);
-    assert.deepEqual(none.payload.value.bySymbol, {});
+    assert(!('bySymbol' in none.payload.value), 'an empty answer still carries the dropped shape');
   } finally {
     EarningsCalendar.prototype.window = original;
   }
-  return 'route answers, symbol filter shrinks events and bySymbol';
+  return 'route answers one list; the symbol filter shrinks it';
 });
 
 await suite.check('redactDiagnostic keeps identifiers while hiding infrastructure', () => {
