@@ -4724,6 +4724,59 @@ await check('events: the board asks only for the names it can show', async () =>
   return 'event window narrowed';
 });
 
+await check('index band: the three gauges leave the tile grid instead of stretching it', () => {
+  const { renderToStaticMarkup } = require('react-dom/server');
+  const { CSS: css, GaugeRow, splitIndexBand, GAUGE_SYMBOLS } = internals;
+
+  // The band is not one kind of thing: six equity indices and three levels.
+  const items = [
+    { symbol: '^IXIC', name: 'Nasdaq', quote: { price: 100, changePct: 1 } },
+    { symbol: '^VIX', name: 'VIX', quote: { price: 20, changePct: -2 } },
+    { symbol: '^GSPC', name: 'S&P 500', quote: { price: 200, changePct: 0.5 } },
+    { symbol: '^TNX', name: '10y', quote: { price: 4.2, changePct: 0.1 } },
+    { symbol: 'DX-Y.NYB', name: 'DXY', quote: { price: 100, changePct: 0.2 } },
+  ];
+  const band = splitIndexBand(items);
+  assert(band.rows.length === 2 && band.gauges.length === 3, `the band split into ${band.rows.length} rows and ${band.gauges.length} gauges`);
+  assert(band.rows.map((item) => item.symbol).join(',') === '^IXIC,^GSPC', 'the equity indices lost their order');
+  assert(band.gauges.map((item) => item.symbol).join(',') === '^VIX,^TNX,DX-Y.NYB', 'the gauges lost their order');
+  assert(GAUGE_SYMBOLS.length === 3, 'the gauge list changed size');
+
+  // Junk in the band must not become a tile or a gauge.
+  const dirty = splitIndexBand([null, {}, { symbol: '^vix', quote: {} }, 'nope', { symbol: '^VIX' }]);
+  assert(dirty.rows.length === 0 && dirty.gauges.length === 2, `junk was not filtered: ${dirty.rows.length}/${dirty.gauges.length}`);
+  assert(splitIndexBand(null).rows.length === 0, 'a missing band threw');
+
+  // The line prints a level, its day change and the clock; an unknown change prints one dash.
+  const html = renderToStaticMarkup(
+    h(GaugeRow, {
+      onOpen: () => {},
+      market: 'US',
+      items: [
+        { symbol: '^VIX', name: 'VIX', market: 'US', quote: { price: 19.92, changePct: -9.28, timestamp: 1796138717905 } },
+        { symbol: '^TNX', name: '10y', market: 'US', quote: { price: 5.05 } },
+      ],
+    }),
+  );
+  assert(html.includes('tm-gauges'), 'the gauge line is missing');
+  for (const cls of ['tm-gauge__name', 'tm-gauge__value', 'tm-gauge__chg', 'tm-gauge__when']) {
+    assert(html.includes(cls), `a gauge lost ${cls}`);
+  }
+  assert(html.includes('19.92') && html.includes('−9.28%'), 'the gauge did not print its level and change');
+  assert(html.includes('5.05') && html.includes('—'), 'a gauge without a change lost its dash');
+  assert(!html.includes('tm-index'), 'the gauges are still rendered as tiles');
+
+  // The split, the style and the chinese labels have to stay wired.
+  assert(css.includes('.tm-gauges { display: flex; flex-wrap: wrap;'), 'the gauge line is not a wrapping row');
+  assert(/\.tm-gauge__value \{[^}]*tabular-nums/.test(css), 'the gauge values stopped using tabular figures');
+  assert(internals.ZH['Risk gauges'] === '风险指标', 'the gauge group lost its chinese label');
+  const overview = String(internals.MarketOverview);
+  assert(overview.includes('splitIndexBand(items)'), 'the overview no longer splits the band');
+  assert(overview.includes('band.rows.map('), 'the tiles no longer come from the split rows');
+  assert(overview.includes('h(GaugeRow, { items: band.gauges, onOpen, market })'), 'the gauges are not rendered as one line');
+  return 'gauges pulled out of the grid';
+});
+
 console.log(`  ${passed}/${passed + failed} checks passed, ${failed} failed`);
 for (const line of failures) console.log(`  · ${line}`);
 report({ title: 'client', required: true, passed, failed, skipped: 0, skipReasons: [], failures, ok: failed === 0 });
