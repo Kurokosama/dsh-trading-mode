@@ -4352,6 +4352,89 @@ await check('recurring buys: the day, the month and the average survive arithmet
 // (tests/offline/run.mjs); this file printed FAIL lines but always exited 0, so
 // three expired fixtures sat here without ever failing a build. A suite that
 // cannot fail is not evidence, so report the totals and set the code.
+await check('reads: two cards asking for the same path share one request', async () => {
+  const { request, readsInFlight } = internals;
+  assert(typeof request === 'function', 'request is not exported for the check');
+  assert(readsInFlight instanceof Map, 'the in-flight table is not a Map');
+  readsInFlight.clear();
+  const realFetch = globalThis.fetch;
+  const calls = [];
+  const json = (url) => ({ ok: true, value: { url } });
+  const responseFor = (url) => ({
+    ok: true,
+    status: 200,
+    headers: { get: () => null },
+    json: async () => json(url),
+  });
+  globalThis.fetch = async (url) => {
+    calls.push(String(url));
+    return responseFor(String(url));
+  };
+  try {
+    // Two readers, one tick, one round trip.
+    const a = new AbortController();
+    const b = new AbortController();
+    const [first, second] = await Promise.all([
+      request('/earnings?days=14', { signal: a.signal }),
+      request('/earnings?days=14', { signal: b.signal }),
+    ]);
+    assert(calls.length === 1, `two readers made ${calls.length} requests`);
+    assert(JSON.stringify(first) === JSON.stringify(second), 'the two readers got different answers');
+    assert(readsInFlight.size === 0, 'the in-flight entry outlived the answer');
+    // A different path is a different read, and a POST is never shared.
+    calls.length = 0;
+    await Promise.all([request('/status'), request('/macro?days=30')]);
+    assert(calls.length === 2, `two different paths made ${calls.length} requests`);
+    calls.length = 0;
+    await Promise.all([
+      request('/watchlist', { method: 'POST', body: { symbol: 'VTI' } }),
+      request('/watchlist', { method: 'POST', body: { symbol: 'VTI' } }),
+    ]);
+    assert(calls.length === 2, `a POST was shared (${calls.length} requests)`);
+    // A reader that walks away must not cancel the answer another one awaits.
+    calls.length = 0;
+    let release = null;
+    globalThis.fetch = (url) => {
+      calls.push(String(url));
+      return new Promise((resolve) => {
+        release = () => resolve(responseFor(String(url)));
+      });
+    };
+    const walker = new AbortController();
+    const stayer = new AbortController();
+    const left = request('/earnings?days=30', { signal: walker.signal });
+    const stays = request('/earnings?days=30', { signal: stayer.signal });
+    walker.abort();
+    let abortedName = '';
+    await left.then(
+      () => assert(false, 'the abandoned reader resolved'),
+      (error) => {
+        abortedName = error && error.name;
+      }
+    );
+    assert(abortedName === 'AbortError', `an abandoned read rejected with ${abortedName || 'no error'}`);
+    assert(calls.length === 1, `the abandoned reader started ${calls.length} requests`);
+    release();
+    const kept = await stays;
+    assert(kept && kept.url === '/api/trading/earnings?days=30', 'the remaining reader lost its answer');
+    // After it settles, the next reader fetches again — this is not a cache.
+    calls.length = 0;
+    globalThis.fetch = async (url) => {
+      calls.push(String(url));
+      return responseFor(String(url));
+    };
+    await request('/earnings?days=30');
+    assert(calls.length === 1, 'a settled read was served from a cache');
+    // The shape that makes it safe: the shared fetch carries no signal of its own.
+    const source = String(internals.request);
+    assert(source.includes('sharedRead(key'), 'the read is not shared');
+    assert(/\(path, Object\.assign\(\{\}, opts, \{ signal: undefined \}\)\)/.test(source), 'the shared fetch still carries a caller signal');
+  } finally {
+    globalThis.fetch = realFetch;
+    readsInFlight.clear();
+  }
+});
+
 console.log(`  ${passed}/${passed + failed} checks passed, ${failed} failed`);
 for (const line of failures) console.log(`  · ${line}`);
 report({ title: 'client', required: true, passed, failed, skipped: 0, skipReasons: [], failures, ok: failed === 0 });
