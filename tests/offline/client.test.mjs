@@ -2331,7 +2331,13 @@ await check('alerts: the history keeps what fired, newest first, without repeati
   assert(big.length === 30, 'the history is capped at thirty entries, got ' + big.length);
 
   const reason = (entry) => internals.alertLogReason(entry, zh);
-  assert(reason({ hit: 'above', level: 320, currency: 'USD' }) === '高于 $320.00', 'a price alert reads as a level, got ' + reason({ hit: 'above', level: 320, currency: 'USD' }));
+  // An entry that stored the bound names the bound and quotes what tripped it.
+  assert(reason({ hit: 'above', rule: 260, level: 299.23, currency: 'USD' }) === '高于 $260.00 · 现价 $299.23', 'an alert must name the bound it was set at, got ' + reason({ hit: 'above', rule: 260, level: 299.23, currency: 'USD' }));
+  assert(reason({ hit: 'stop', rule: 240, level: 238.4, currency: 'USD' }).includes('$240.00'), 'the armed stop must print its own level');
+  // An older entry has no bound stored, so it may only say which way the price went.
+  assert(reason({ hit: 'above', level: 320, currency: 'USD' }) === '上穿 $320.00', 'a legacy price alert reads as a crossing, got ' + reason({ hit: 'above', level: 320, currency: 'USD' }));
+  assert(reason({ hit: 'below', level: 250, currency: 'USD' }) === '下穿 $250.00', 'a legacy lower bound reads as a crossing');
+  assert(reason({ hit: 'above' }) === '高于', 'an entry with nothing stored still names the direction');
   assert(reason({ hit: 'loss', pct: -12.5 }).includes('−12.50%'), 'a drawdown keeps its percent');
   assert(reason({ hit: 'up', pct: 3.1 }).includes('+3.10%'), 'a session move keeps its percent');
   assert(reason(null) === '', 'no entry renders nothing');
