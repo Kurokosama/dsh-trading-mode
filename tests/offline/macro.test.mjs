@@ -11,13 +11,22 @@
  */
 import assert from 'node:assert/strict';
 
-import { MACRO_EVENTS, MACRO_VERIFIED_ON, macroTableIsSane, todayIso, upcomingMacro } from '../../lib/trading/macro.js';
+import { MACRO_EVENTS, MACRO_VERIFIED_ON, macroHorizon, macroHorizonDays, macroTableIsSane, todayIso, upcomingMacro } from '../../lib/trading/macro.js';
 import { createSuite, exitCodeFor } from './harness.mjs';
 
 const suite = createSuite('macro: curated release calendar and window filter');
 
 await suite.check('the curated table is well-formed and sorted', () => {
   assert.equal(macroTableIsSane(), true);
+
+// The curated table is hand-maintained data with a published horizon, and a
+// truncated table empties the event card without breaking any other shape — so
+// the suite refuses to pass once the horizon stops covering the next quarter.
+assert.equal(macroHorizon(), '2027-04-28');
+assert.ok(macroHorizonDays('2027-01-01') >= 100, `horizon math is off: ${macroHorizonDays('2027-01-01')}`);
+assert.ok(macroHorizonDays('2027-06-01') < 0, 'a passed horizon must read as negative');
+assert.equal(macroHorizonDays('nonsense'), null, 'a bad reference date must not invent days');
+assert.equal(macroHorizonDays('2027-01-03') - macroHorizonDays('2027-01-01'), -2, 'the day count must move one per day');
   for (let i = 1; i < MACRO_EVENTS.length; i += 1) {
     const prev = MACRO_EVENTS[i - 1];
     const curr = MACRO_EVENTS[i];
