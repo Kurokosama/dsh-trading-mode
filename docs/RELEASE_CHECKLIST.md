@@ -93,6 +93,8 @@ instead):
 
 ## 1e. Visual QA against the real components
 
+> 首选入口：`pnpm check:release`（`scripts/check-release.mjs`）。它把本节下面的数字逐格重跑一遍（宽度 × 语言 × 主题，首页与详情页各一轮），任何一格与清单不符就非零退出；加 `--widths 1440,640` 可缩短到约 40 秒。脚本红了或本机没有 Chrome 时，再按下面的手工命令逐条跑——命令与期望数字保持一一对应，改了数字要同时改脚本与本节。
+
 The offline suite renders components to strings, which cannot see layout, and cannot reach a branch whose
 data happens to be empty. `scripts/qa-home.mjs` closes both gaps: it boots the real `ApiRoutes` against a
 copy of the market cache, mounts the real `lib/client.js` in headless Chrome, and reports measured boxes.
