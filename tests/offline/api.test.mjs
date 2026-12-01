@@ -827,6 +827,20 @@ await suite.check('earnings: the calendar route answers, and a symbol filter kee
     assert.equal(none.status, 200, 'an empty answer is not an error');
     assert.equal(none.payload.value.events.length, 0);
     assert(!('bySymbol' in none.payload.value), 'an empty answer still carries the dropped shape');
+
+    // A watchlist names the tickers on screen, which is a few rows out of a few
+    // hundred; the answer keeps only those and echoes what it narrowed to.
+    const some = await call(api, { method: 'GET', url: '/api/trading/earnings?days=21&symbols=aapl,%20msft,aapl' });
+    assert.equal(some.status, 200, 'a symbols filter must answer');
+    assert.deepEqual(some.payload.value.symbols, ['AAPL', 'MSFT'], `the echo lost or duplicated a ticker: ${JSON.stringify(some.payload.value.symbols)}`);
+    assert.equal(some.payload.value.events.length, 2, 'the filtered window kept the wrong rows');
+
+    const stray = await call(api, { method: 'GET', url: '/api/trading/earnings?days=21&symbols=ZZZZ' });
+    assert.equal(stray.status, 200);
+    assert.equal(stray.payload.value.events.length, 0, 'an unknown ticker still shipped rows');
+
+    const blank = await call(api, { method: 'GET', url: '/api/trading/earnings?days=21&symbols=,,' });
+    assert.equal(blank.payload.value.events.length, 2, 'a blank filter must fall back to the whole window');
   } finally {
     EarningsCalendar.prototype.window = original;
   }

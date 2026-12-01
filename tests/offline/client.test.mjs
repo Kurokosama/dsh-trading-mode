@@ -3117,7 +3117,7 @@ await check('notes: a print inside the window names the position and its weight'
   assert(zhDated.length === 2 && zhDated[0].includes('还有 2 天') && zhDated[1].includes('明天出财报'), `the Chinese lines carry the same facts (got ${zhDated.join(' | ')})`);
   assert(zhDated[0].includes('49%'), 'the weight is stated in Chinese too');
   assert(String(internals.positionNotes).includes('eventDaysOf(row, earnings)'), 'the date comes from the same helper the rows use');
-  assert(String(internals.HomeView).includes("apiGet('/earnings?days=14'"), 'the notes read the calendar the rows already read');
+  assert(String(internals.HomeView).includes('apiGet(calendarPath(14, rows)'), 'the notes read the calendar the rows already read');
   assert(String(internals.HomeView).includes('positionNotes(rows, costs, t, notesCalendar.data)'), 'the home page hands it over');
 });
 
@@ -4543,6 +4543,31 @@ await check('sales: a sale prices itself against the average and lands in a ledg
   assert(card.includes('tm-portfolio__realized'), 'the totals line never shows the realized cash');
   assert(internals.CSS.includes('.tm-row__sell {'), 'the sale panel has no styling');
   return 'sales ok';
+});
+
+await check('earnings: the calendar asks only for the tickers on screen', async () => {
+  const { calendarPath, CALENDAR_SYMBOL_CAP } = internals;
+  const rows = [{ symbol: 'googl' }, { symbol: 'VTI' }, { symbol: 'GOOGL' }, { symbol: ' vxus ' }, null, {}];
+  const path = calendarPath(14, rows);
+  assert(path === '/earnings?days=14&symbols=GOOGL%2CVTI%2CVXUS', `the tickers are wrong: ${path}`);
+  assert(calendarPath(30, []) === '/earnings?days=30', 'an empty list must ask for the whole window');
+  assert(calendarPath(30, null) === '/earnings?days=30', 'a missing list must ask for the whole window');
+  const many = Array.from({ length: CALENDAR_SYMBOL_CAP + 1 }, (_, index) => ({ symbol: `S${index}` }));
+  assert(calendarPath(14, many) === '/earnings?days=14', 'a list past the cap must not build a long URL');
+  const edge = Array.from({ length: CALENDAR_SYMBOL_CAP }, (_, index) => ({ symbol: `S${index}` }));
+  assert(calendarPath(14, edge).length > '/earnings?days=14'.length, 'a list at the cap should still narrow');
+  // Both readers must build the same path or the shared read stops sharing.
+  const watchlist = String(internals.WatchlistCard);
+  const home = String(internals.HomeView);
+  assert(watchlist.includes('apiGet(calendarPath(14, rows)'), 'the rows stopped narrowing their calendar');
+  assert(home.includes('apiGet(calendarPath(14, rows)'), 'the notes stopped narrowing their calendar');
+  assert(!watchlist.includes("apiGet('/earnings?days=14'"), 'a bare calendar read survived in the rows');
+  assert(!home.includes("apiGet('/earnings?days=14'"), 'a bare calendar read survived in the notes');
+  // Before the first payload arrives there are no tickers to name, and asking for
+  // the whole window in that gap downloads a calendar the rows cannot use.
+  assert(watchlist.includes('rows.length ? apiGet(calendarPath(14, rows), signal)'), 'the rows fetch a calendar before they exist');
+  assert(home.includes('hasCosts && rows.length ? apiGet(calendarPath(14, rows), signal)'), 'the notes fetch a calendar before the rows exist');
+  return 'calendar path ok';
 });
 
 await check('earnings: the calendar arrives as one list and the panel indexes it', async () => {
