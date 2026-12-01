@@ -3516,6 +3516,21 @@ await check('watchlist row: the name the reader actually reads', () => {
   assert(!source.includes('title: nameOf(item, item.symbol)'), 'the old english-first cell is gone');
 });
 
+await check('index grid: the last row closes instead of ending in a hole', () => {
+  const plan = (tiles, columns) => internals.lastRowSpan(tiles, columns);
+  const wide = plan(9, 6);
+  assert(wide.span === 2 && wide.from === 6, 'nine tiles over six columns widen the last three to two columns');
+  assert(plan(15, 6).span === 2 && plan(15, 6).from === 12, 'fifteen tiles widen the last three the same way');
+  assert(plan(9, 3).span === 1, 'a board that divides evenly is left alone');
+  assert(plan(12, 6).span === 1, 'a full last row is left alone');
+  assert(plan(9, 4).span === 1, 'a lone leftover tile keeps its width instead of stretching across the card');
+  assert(plan(9, 5).span === 1, 'a remainder that does not divide the columns is left alone');
+  assert(plan(10, 6).span === 1, 'four leftover tiles cannot fill six columns in equal spans');
+  assert(plan(9, 1).span === 1 && plan(0, 6).span === 1, 'no columns or no tiles means no plan');
+  assert(source.includes('ref: gridRef') && source.includes('fillLastRow(node)'), 'the grid measures itself after layout');
+  assert(/typeof window.ResizeObserver !== 'function'/.test(source), 'a host without ResizeObserver still lays out once');
+});
+
 await check('index tiles: the name a tile can hold, the title it cannot', () => {
   const { indexTileName, indexFullName, INDEX_SHORT_NAME } = internals;
   const dji = { symbol: '^DJI', name: 'Dow Jones Industrial Average', nameZh: '道琼斯工业平均' };
