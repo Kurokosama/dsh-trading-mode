@@ -5466,6 +5466,36 @@ await check('sector tiles: a lower-case or bare quote still finds its tile', () 
   return 'tiles match case-insensitively';
 });
 
+await check('watchlist: every row says how much of the day it caused', async () => {
+  const { dayShares, CSS: css, ZH } = internals;
+  assert(typeof dayShares === 'function', 'the share helper is not exported');
+  const costs = { 'US:AAPL': { price: 100, shares: 10 }, 'US:MSFT': { price: 300, shares: 2 } };
+  const rows = [
+    { symbol: 'AAPL', market: 'US', quote: { symbol: 'AAPL', price: 110, previousClose: 100, change: 10 } },
+    { symbol: 'MSFT', market: 'US', quote: { symbol: 'MSFT', price: 297, previousClose: 300, change: -3 } },
+    { symbol: 'NVDA', market: 'US', quote: { symbol: 'NVDA', price: 100, change: 1 } },
+  ];
+  const shares = dayShares(rows, costs);
+  // Today 1100 + 594 = 1694 with a +94 cash move, so yesterday was 1600.
+  const apple = shares.get('AAPL');
+  const micro = shares.get('MSFT');
+  assert(apple && Math.abs(apple.pct - (100 / 1600) * 100) < 0.001, `AAPL share is wrong: ${apple && apple.pct}`);
+  assert(micro && micro.pct < 0, 'a losing row must report a negative share');
+  assert(!shares.get('NVDA'), 'a row without a position has no share');
+  assert(!dayShares([], costs).size, 'an empty list has no shares');
+  assert(!dayShares(rows, {}).size, 'costs that hold nothing produce no shares');
+  const flat = dayShares([{ symbol: 'X', market: 'US', quote: { price: 10, previousClose: 10, change: 0 } }], { 'US:X': { price: 10, shares: 1 } });
+  assert(flat.get('X') && Math.abs(flat.get('X').pct) < 1e-9, 'a flat day must read 0, not be dropped');
+
+  const source = readFileSync(path.join(PLUGIN, 'lib', 'client.js'), 'utf8');
+  assert(source.includes('const shares = dayShares(rows, costs)'), 'the card does not compute the shares once');
+  assert(source.includes("share: shares.get(String(item.symbol || '').toUpperCase()) || null"), 'the row is not handed its share');
+  assert(source.includes('tm-row__pp'), 'the chip is not rendered');
+  assert(/\.tm-row__pp \{[^}]*font-size: 10px[^}]*tabular-nums/.test(css), 'the chip lost its quiet styling');
+  assert(ZH['Share of the portfolio day'] === '占今天组合涨跌的份额', 'the tooltip has no translation');
+  return 'per-row pp';
+});
+
 console.log(`  ${passed}/${passed + failed} checks passed, ${failed} failed`);
 for (const line of failures) console.log(`  · ${line}`);
 report({ title: 'client', required: true, passed, failed, skipped: 0, skipReasons: [], failures, ok: failed === 0 });
