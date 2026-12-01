@@ -4931,6 +4931,46 @@ await check('recurring buys: a plan outside the watchlist offers to join it', ()
   return 'out-of-watchlist plans are flagged';
 });
 
+await check('search: a pasted link or an exchange prefix still finds the ticker', () => {
+  const { symbolFromInput, ZH } = internals;
+  assert(typeof symbolFromInput === 'function', 'the input normaliser is not exported');
+
+  const cases = [
+    ['https://finance.yahoo.com/quote/AAPL', 'AAPL'],
+    ['https://www.tradingview.com/symbols/NASDAQ-AAPL/', 'AAPL'],
+    ['https://www.tradingview.com/chart/?symbol=NASDAQ%3AAAPL', 'AAPL'],
+    ['https://www.nasdaq.com/market-activity/stocks/nvda/dividend-history', 'NVDA'],
+    ['https://www.marketwatch.com/investing/stock/msft', 'MSFT'],
+    ['NASDAQ:AAPL', 'AAPL'],
+    ['nyse: brk.b', 'BRK.B'],
+    ['AAPL.US', 'AAPL'],
+  ];
+  for (const [input, want] of cases) {
+    const out = symbolFromInput(input);
+    assert(out.changed === true, `${input} was not recognised as a link or prefixed ticker`);
+    assert(out.symbol === want, `${input} became ${out.symbol}, expected ${want}`);
+  }
+
+  // Everything else is a search, not a rewrite: Chinese names, phrases, a bare
+  // ticker that only differs by case, and a link from somewhere else entirely.
+  for (const input of ['aapl', 'AAPL', '苹果', 'hello world', 'BRK.B', 'https://example.com/about']) {
+    const out = symbolFromInput(input);
+    assert(out.changed === false, `${input} should pass through untouched`);
+    assert(out.symbol === input, `${input} became ${out.symbol}`);
+  }
+  assert(symbolFromInput('').symbol === '', 'empty input must stay empty');
+  assert(symbolFromInput(null).changed === false, 'null must not throw');
+
+  const source = String(internals.SearchBox);
+  assert(source.includes('const direct = symbolFromInput(text)'), 'the search box no longer normalises its input');
+  assert(source.includes('const lookup = direct.changed ? direct.symbol : text'), 'the normalised ticker is not what gets looked up');
+  assert(source.includes('/search?q=${encodeURIComponent(lookup)}'), 'the request still sends the raw text');
+  assert(source.includes('localMatches(rows, lookup)'), 'the local match still uses the raw text');
+  assert(source.includes("className: 'tm-search__hint tm-search__hint--link'"), 'the rewrite is not announced');
+  assert(ZH['Read as {symbol}'] === '按 {symbol} 搜索', 'the hint has no translation');
+  return 'pasted links read as tickers';
+});
+
 console.log(`  ${passed}/${passed + failed} checks passed, ${failed} failed`);
 for (const line of failures) console.log(`  · ${line}`);
 report({ title: 'client', required: true, passed, failed, skipped: 0, skipReasons: [], failures, ok: failed === 0 });

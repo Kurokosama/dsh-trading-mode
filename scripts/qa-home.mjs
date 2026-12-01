@@ -109,6 +109,7 @@ const opts = {
   themes: [],
   probe: '',
   open: '',
+  search: '',
   keepServer: false,
   serveOnly: false,
   help: false,
@@ -121,12 +122,13 @@ for (let i = 0; i < argv.length; i += 1) {
   else if (arg === '--theme') opts.themes.push(...String(argv[++i]).split(',').filter(Boolean))
   else if (arg === '--probe') opts.probe = argv[++i]
   else if (arg === '--open') opts.open = argv[++i]
+  else if (arg === '--search') opts.search = argv[++i]
   else if (arg === '--keep-server') opts.keepServer = true
   else if (arg === '--serve-only') opts.serveOnly = true
   else if (arg === '--help' || arg === '-h') opts.help = true
   else {
     console.error(`qa-home: unknown argument ${arg}`)
-    console.error('usage: node scripts/qa-home.mjs [--width N] [--height N] [--lang zh|en] [--theme light|dark] [--probe CSS] [--open cost|sell|detail|realized|more] [--keep-server] [--serve-only]')
+    console.error('usage: node scripts/qa-home.mjs [--width N] [--height N] [--lang zh|en] [--theme light|dark] [--probe CSS] [--open cost|sell|detail|realized|more] [--search TEXT] [--keep-server] [--serve-only]')
     process.exit(2)
   }
 }
@@ -330,7 +332,7 @@ function startServer({ api, lang, probe }) {
     // page mounts, so one server answers every width/theme combination.
     if (url.pathname === '/' || url.pathname === '/index.html') {
       const theme = url.searchParams.get('theme') === 'dark' ? 'dark' : 'light'
-      const body = homeHtml({ lang, theme, probe: url.searchParams.get('probe') ?? probe, open: url.searchParams.get('open') ?? '' })
+      const body = homeHtml({ lang, theme, probe: url.searchParams.get('probe') ?? probe, open: url.searchParams.get('open') ?? '', search: url.searchParams.get('search') ?? '' })
       res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' })
       res.end(body)
       return
@@ -365,8 +367,8 @@ const REALIZED = [
   { shares: 1, price: 120, avg: 150, pnl: -30, at: Date.now() - 20 * 86_400_000, key: 'US:UBER', symbol: 'UBER', market: 'US', currency: 'USD' },
 ]
 
-function homeHtml({ lang, theme, probe, open }) {
-  const config = { lang, theme, open: open || '', probe: probe ? probe.split(',').map((s) => s.trim()).filter(Boolean) : [] }
+function homeHtml({ lang, theme, probe, open, search }) {
+  const config = { lang, theme, open: open || '', search: search || '', probe: probe ? probe.split(',').map((s) => s.trim()).filter(Boolean) : [] }
   return `<!doctype html>
 <html lang="${lang}">
 <head>
@@ -546,6 +548,23 @@ function homeHtml({ lang, theme, probe, open }) {
     }, 400)
   }
 
+  // ?search=TEXT types into the search field the way a paste does: the native
+  // value setter plus an input event, because assigning the value directly
+  // leaves React's own tracker thinking nothing changed. (No backticks here:
+  // this block lives inside a template literal.)
+  if (window.__QA__.search) {
+    setTimeout(() => {
+      const input = document.querySelector('.tm-search__field input')
+      if (!input) {
+        window.__QA_ERROR__ = window.__QA_ERROR__ || 'no search field'
+        return
+      }
+      const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set
+      setter.call(input, window.__QA__.search)
+      input.dispatchEvent(new Event('input', { bubbles: true }))
+    }, 400)
+  }
+
   // ?open=detail walks the page the way a reader does: one press on the row's
   // identity block, then whatever the detail view fetches for itself. The
   // measurement pass then reads the detail page's own cards, which is the only
@@ -674,6 +693,7 @@ function homeHtml({ lang, theme, probe, open }) {
     // End-to-end sale, when the run asked for one.
     out.sale = window.__QA_SALE__ || null
     out.open = window.__QA__.open || null
+    out.search = window.__QA__.search || null
     out.click = window.__QA_CLICK__ || null
 
     // Named probes, asked for from the command line.
@@ -895,7 +915,7 @@ async function main() {
     ])
   }
 
-  const probe = opts.probe || '.tm-vs, .tm-card--overview > .tm-chips, .tm-card--overview .tm-index, .tm-jump a, .tm-row__name, .tm-dca__row, .tm-dca__state, .tm-portfolio__realized, .tm-portfolio__realized--more, .tm-realized-months, .tm-realized-months__row, .tm-row__sell, .tm-row__sell-sum, .tm-more, .tm-more__toggle, .tm-more__panel, .tm-more__panel .tm-btn'
+  const probe = opts.probe || '.tm-search__hint--link, .tm-search__results, .tm-vs, .tm-card--overview > .tm-chips, .tm-card--overview .tm-index, .tm-jump a, .tm-row__name, .tm-dca__row, .tm-dca__state, .tm-portfolio__realized, .tm-portfolio__realized--more, .tm-realized-months, .tm-realized-months__row, .tm-row__sell, .tm-row__sell-sum, .tm-more, .tm-more__toggle, .tm-more__panel, .tm-more__panel .tm-btn'
 
   if (opts.serveOnly) {
     for (const lang of langs) {
@@ -923,7 +943,7 @@ async function main() {
         const built = await buildApi(dataDir, lang, `qa-${lang}-${theme}-${width}`)
         const server = await startServer({ api: built.api, lang, probe })
         const port = server.address().port
-        const url = `http://127.0.0.1:${port}/?theme=${theme}&probe=${encodeURIComponent(probe)}${opts.open ? `&open=${encodeURIComponent(opts.open)}` : ''}`
+        const url = `http://127.0.0.1:${port}/?theme=${theme}&probe=${encodeURIComponent(probe)}${opts.open ? `&open=${encodeURIComponent(opts.open)}` : ''}${opts.search ? `&search=${encodeURIComponent(opts.search)}` : ''}`
         try {
           const dump = await runChrome({ chrome, url, width, height, outPng: null, dumpDom: true, lang })
           const metrics = parseMetrics(dump.dom)
