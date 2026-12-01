@@ -52,6 +52,15 @@ const USER_ID = 'qa-fixture-user'
 const WATCHLIST = ['GOOGL', 'SOXX', 'SCHG', 'VGT', 'VXUS', 'VTI', 'VOO', 'LLY', 'SCHD', 'UBER', 'AAPL']
 
 /** A plausible held book, so the 持仓/Held paths and the account card are exercised. */
+// Recurring buys render as a card of their own, so the fixture carries plans too.
+// The numbers are arbitrary demo values on purpose: this file is committed to a
+// public repo, and a fixture is not the place for anyone's real allocation.
+const DCA_PLANS = [
+  { symbol: 'VTI', market: 'US', amount: 150, day: 1, lastMonth: '' },
+  { symbol: 'VXUS', market: 'US', amount: 50, day: 15, lastMonth: '' },
+  { symbol: 'SOXX', market: 'US', amount: 100, day: 28, lastMonth: '' },
+]
+
 const POSITIONS = {
   VTI: { price: 231.4, shares: 12 },
   VOO: { price: 549.2, shares: 4 },
@@ -347,6 +356,7 @@ function homeHtml({ lang, theme, probe }) {
   window.__QA__ = ${JSON.stringify(config)}
   window.__QA_POSITIONS__ = ${JSON.stringify(POSITIONS)}
   window.__QA_ALERTS__ = ${JSON.stringify(ALERTS)}
+  window.__QA_PLANS__ = ${JSON.stringify(DCA_PLANS)}
   // Every API call the panel makes, with its own start and duration: the panel's
   // load time is the shape of this list, not a number someone remembers.
   window.__QA_NET__ = []
@@ -387,6 +397,11 @@ function homeHtml({ lang, theme, probe }) {
     } catch (_) {
       return symbol
     }
+  }
+  try {
+    localStorage.setItem('tm-dca', JSON.stringify({ plans: window.__QA_PLANS__ || [] }))
+  } catch (_) {
+    /* storage may be unavailable; the card then shows its empty state */
   }
   const seeds = { 'tm-costs': window.__QA_POSITIONS__, 'tm-alerts': window.__QA_ALERTS__ }
   for (const [name, raw] of Object.entries(seeds)) {
@@ -748,7 +763,7 @@ async function main() {
     ])
   }
 
-  const probe = opts.probe || '.tm-vs, .tm-card--overview > .tm-chips, .tm-card--overview .tm-index, .tm-jump a, .tm-row__name'
+  const probe = opts.probe || '.tm-vs, .tm-card--overview > .tm-chips, .tm-card--overview .tm-index, .tm-jump a, .tm-row__name, .tm-dca__row, .tm-dca__state'
 
   // One API + server per language: the settings store answers in that language.
   const servers = new Map()

@@ -4269,6 +4269,56 @@ await check('event board: a print whose published time has gone by stops being a
   return 'finished rows are named as finished in both languages; reminder and banner skip them; the shared stamp is unchanged'
 })
 
+await check('recurring buys: the day, the month and the average survive arithmetic', async () => {
+  const { dcaState, dcaMerge, dcaDayOf, monthKeyOf, readDca, DcaCard } = internals
+  // Days clamp to 28: a plan written for "the 30th" must not skip February.
+  assert(dcaDayOf(31) === 28 && dcaDayOf(0) === 1 && dcaDayOf('15') === 15 && dcaDayOf('nope') === 1,
+    `the day clamps to 1..28, got ${dcaDayOf(31)} / ${dcaDayOf(0)} / ${dcaDayOf('nope')}`);
+  assert(monthKeyOf(new Date(2026, 11, 1)) === '2026-12' && monthKeyOf(new Date(2026, 0, 9)) === '2026-01',
+    'the month key is zero padded');
+  const plan = { symbol: 'VTI', market: 'US', amount: 150, day: 1, lastMonth: '' };
+  const today = dcaState(plan, new Date(2026, 11, 1, 9));
+  assert(today.kind === 'today' && today.days === 0, `on the day it is due, got ${today.kind}/${today.days}`);
+  const late = dcaState(plan, new Date(2026, 11, 5, 9));
+  assert(late.kind === 'late' && late.days === -4, `four days past the day, got ${late.kind}/${late.days}`);
+  const soon = dcaState({ ...plan, day: 8 }, new Date(2026, 11, 5, 9));
+  assert(soon.kind === 'soon' && soon.days === 3, `three days out, got ${soon.kind}/${soon.days}`);
+  const later = dcaState({ ...plan, day: 20 }, new Date(2026, 11, 5, 9));
+  assert(later.kind === 'later' && later.days === 15, `fifteen days out, got ${later.kind}/${later.days}`);
+  // A recorded fill outranks the calendar: recording it today must stop the asking.
+  assert(dcaState({ ...plan, lastMonth: '2026-12' }, new Date(2026, 11, 1)).kind === 'logged', 'a recorded fill stops the asking');
+  assert(dcaState({ ...plan, lastMonth: '2026-11' }, new Date(2026, 11, 1)).kind === 'today', 'last month\'s fill does not cover this month');
+  // Weighted average, not an overwrite: the second buy must not reset the basis.
+  const first = dcaMerge(null, 10, 100);
+  assert(first.shares === 10 && first.price === 100, `the first buy is the basis, got ${JSON.stringify(first)}`);
+  const second = dcaMerge(first, 10, 200);
+  assert(second.shares === 20 && second.price === 150, `equal lots average to 150, got ${JSON.stringify(second)}`);
+  assert(dcaMerge(first, 0, 0) === first, 'a fill with no shares or no price changes nothing');
+  assert(dcaMerge(null, 0, 0) === null, 'no position and no fill is still no position');
+  const fractional = dcaMerge({ shares: 0.333333, price: 301.5 }, 0.663, 302.25);
+  assert(fractional.shares === 0.996333, `fractional shares add up to six places, got ${fractional.shares}`);
+  assert(Math.abs(fractional.price - (0.333333 * 301.5 + 0.663 * 302.25) / 0.996333) < 0.0001, 'the average keeps four places');
+  // Half-written plans are dropped instead of being rendered as blanks.
+  const previous = globalThis.window.localStorage;
+  const stored = [ { symbol: 'vti', amount: '150', day: 31, lastMonth: '2026-12' }, { symbol: ' ', amount: 10 }, { symbol: 'SPY', amount: 'x' } ];
+  globalThis.window.localStorage = { getItem: () => JSON.stringify({ plans: stored }), setItem() {} };
+  try {
+    const plans = readDca();
+    assert(plans.length === 1 && plans[0].symbol === 'VTI' && plans[0].amount === 150 && plans[0].day === 28,
+      `only the complete plan survives, got ${JSON.stringify(plans)}`);
+  } finally {
+    if (previous === undefined) delete globalThis.window.localStorage;
+    else globalThis.window.localStorage = previous;
+  }
+  const html = renderToString(h(DcaCard, { rows: [], costs: {}, onCost() {}, onOpen() {} }));
+  assert(!/tm-input/.test(html), 'the card does not add a second search field to the page');
+  assert((html.match(/tm-dca__input/g) || []).length >= 3, 'symbol, amount and day are one row of fields');
+  assert(source.includes('h(DcaCard, { rows, costs, onCost: updateCost, onOpen })'), 'the home page renders the card');
+  assert(source.includes('onCost(record, nextCost)'), 'recording a fill writes the cost basis, not just the month');
+  assert(source.includes('tm-dca'), 'plans persist under their own key');
+  return 'the plan clamps its day, counts its month, averages its fills and drops half-written rows';
+})
+
 // The runner judges a suite by its exit code and by the report line it writes
 // (tests/offline/run.mjs); this file printed FAIL lines but always exited 0, so
 // three expired fixtures sat here without ever failing a build. A suite that
