@@ -4601,6 +4601,47 @@ await check('earnings: the calendar arrives as one list and the panel indexes it
   return 'earnings index ok';
 });
 
+await check('events: the board asks only for the names it can show', async () => {
+  // The board's default scope keeps mega caps and the reader's own names and
+  // drops every other earnings row, so the market-wide calendar was downloaded
+  // to render one of its rows. The request now names the short list; a ticker
+  // typed into the search box gets its own few-hundred-byte answer instead of
+  // pulling the whole market.
+  const mega = internals.MEGA_CAPS;
+  assert(Array.isArray(mega) && mega.length > 5, 'the mega-cap list went missing');
+
+  const plain = internals.eventWindowSymbols([]);
+  assert(plain.length === mega.length && plain.every((symbol, i) => symbol === mega[i]), 'an empty holding list changed the mega caps');
+
+  const withHeld = internals.eventWindowSymbols(['vti', 'SCHG', 'AAPL']);
+  assert(withHeld.slice(0, mega.length).join(',') === mega.join(','), 'the mega caps must lead the list');
+  assert(withHeld.includes('VTI') && withHeld.includes('SCHG'), 'a held name is missing from the window');
+  assert(withHeld.filter((symbol) => symbol === 'AAPL').length === 1, 'a mega cap that is also held was listed twice');
+
+  const asMap = internals.eventWindowSymbols(new Map([['VXUS', 3], ['SCHD', 1]]));
+  assert(asMap.includes('VXUS') && asMap.includes('SCHD'), 'a position map was not read');
+
+  assert(internals.eventWindowPath({ wide: true }) === '/earnings?days=30', 'the wide request lost its window');
+  const narrow = internals.eventWindowPath({ held: ['VTI', 'SCHG'] });
+  assert(narrow.startsWith('/earnings?days=30&symbols='), `the narrow request never named the symbols: ${narrow}`);
+  const listed = decodeURIComponent(narrow.split('&symbols=')[1]).split(',');
+  assert(listed.includes('VTI') && listed.includes('SCHG'), 'the narrow request dropped a held name');
+  assert(listed.length === mega.length + 2, `the narrow request listed ${listed.length} names`);
+
+  // A caller that already holds tickers should not have to wrap them.
+  const fromStrings = internals.calendarPath(30, ['aapl', 'AAPL', '  ', 'msft']);
+  assert(fromStrings === '/earnings?days=30&symbols=AAPL%2CMSFT', `string symbols were not accepted: ${fromStrings}`);
+  assert(internals.calendarPath(30, []) === '/earnings?days=30', 'an empty list must not build a symbols query');
+
+  const source = String(internals.EventBoard);
+  assert(source.includes("const wideWindow = scope === 'all'"), 'the board stopped tying the wide window to the scope chip');
+  assert(source.includes('eventWindowPath({ wide: wideWindow, held: heldSymbols })'), 'the board no longer builds a narrow calendar path');
+  assert(source.includes('&symbol=${encodeURIComponent(lookupSymbol)}'), 'the searched ticker no longer gets its own answer');
+  assert(source.includes('bySymbol: eventMap'), 'the board no longer reads the merged event map');
+  assert(source.includes("lookupSymbol && !inWindow"), 'the lookup runs even when the window already has the ticker');
+  return 'event window narrowed';
+});
+
 console.log(`  ${passed}/${passed + failed} checks passed, ${failed} failed`);
 for (const line of failures) console.log(`  · ${line}`);
 report({ title: 'client', required: true, passed, failed, skipped: 0, skipReasons: [], failures, ok: failed === 0 });
