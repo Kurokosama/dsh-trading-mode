@@ -4777,6 +4777,35 @@ await check('index band: the three gauges leave the tile grid instead of stretch
   return 'gauges pulled out of the grid';
 });
 
+await check('watchlist toolbar: the secondary chips fold behind one 「更多」 chip on a narrow panel', () => {
+  const css = internals.CSS;
+  const card = String(internals.WatchlistCard);
+
+  // The four chips you press while reading the list stay in the open; the rest
+  // live inside the wrapper, which only exists as a box below 1100px.
+  const browse = card.indexOf("t('Browse listings')");
+  const wrapper = card.indexOf("className: 'tm-more'");
+  assert(browse > 0 && wrapper > browse, 'the wrapper starts before the primary chips, so they fold too');
+  assert(card.includes("className: 'tm-more__panel'"), 'the secondary chips have no panel to live in');
+  assert(card.includes("aria-controls': 'tm-watchlist-more'"), 'the toggle does not point at the panel it opens');
+  assert(card.includes('setMoreOpen((value) => !value)'), 'the toggle does not flip the panel');
+  assert(card.includes('onClickCapture: () => setMoreOpen(false)'), 'pressing an action leaves the panel hanging open');
+  assert(card.includes("if (event.key === 'Escape') setMoreOpen(false)"), 'escape no longer closes the panel');
+
+  // Above the breakpoint the wrappers must be invisible to layout, otherwise
+  // the wide toolbar would gain a wrapper box and re-wrap.
+  assert(/\.tm-more \{ display: contents; \}/.test(css), 'the wide toolbar keeps a wrapper box, so it re-wraps');
+  assert(/\.tm-more__panel \{ display: contents; \}/.test(css), 'the wide toolbar keeps the panel as a box');
+  assert(/\.tm-card__tools \.tm-more__toggle \{ display: none; \}/.test(css), 'the 「更多」 chip shows on the wide toolbar');
+  assert(/\.tm-more--open \.tm-more__panel \{[^}]*display: flex; flex-direction: column/.test(css), 'the open panel is not a column');
+  assert(/\.tm-more--open \.tm-more__panel \{[^}]*position: absolute/.test(css), 'the panel pushes the table instead of floating over it');
+
+  assert(internals.ZH.More === '更多', 'the More chip has no chinese label');
+  assert(internals.ZH.Less === '收起', 'the open state has no chinese label');
+  assert(internals.ZH['More actions'] === '更多操作', 'the chip has no chinese tooltip');
+  return 'toolbar folds';
+});
+
 console.log(`  ${passed}/${passed + failed} checks passed, ${failed} failed`);
 for (const line of failures) console.log(`  · ${line}`);
 report({ title: 'client', required: true, passed, failed, skipped: 0, skipReasons: [], failures, ok: failed === 0 });

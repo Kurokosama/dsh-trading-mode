@@ -123,7 +123,7 @@ for (let i = 0; i < argv.length; i += 1) {
   else if (arg === '--help' || arg === '-h') opts.help = true
   else {
     console.error(`qa-home: unknown argument ${arg}`)
-    console.error('usage: node scripts/qa-home.mjs [--width N] [--height N] [--lang zh|en] [--theme light|dark] [--probe CSS] [--open cost|sell|detail|realized] [--keep-server] [--serve-only]')
+    console.error('usage: node scripts/qa-home.mjs [--width N] [--height N] [--lang zh|en] [--theme light|dark] [--probe CSS] [--open cost|sell|detail|realized|more] [--keep-server] [--serve-only]')
     process.exit(2)
   }
 }
@@ -547,6 +547,20 @@ function homeHtml({ lang, theme, probe, open }) {
   // identity block, then whatever the detail view fetches for itself. The
   // measurement pass then reads the detail page's own cards, which is the only
   // way the second screen gets the same scrutiny the home page has had.
+  // ?open=more presses the toolbar's 「更多」 chip, because the secondary
+  // actions only exist behind it below 1100px — a popover that never opens in
+  // the fixture is a popover nobody has looked at.
+  if (window.__QA__.open === 'more') {
+    setTimeout(() => {
+      const toggle = document.querySelector('.tm-more__toggle')
+      if (!toggle) {
+        window.__QA_ERROR__ = window.__QA_ERROR__ || 'no more-toggle to press'
+        return
+      }
+      toggle.click()
+    }, 400)
+  }
+
   if (window.__QA__.open === 'detail') {
     setTimeout(() => {
       // The head row carries the same identity block; it is chrome, not a row.
@@ -878,7 +892,7 @@ async function main() {
     ])
   }
 
-  const probe = opts.probe || '.tm-vs, .tm-card--overview > .tm-chips, .tm-card--overview .tm-index, .tm-jump a, .tm-row__name, .tm-dca__row, .tm-dca__state, .tm-portfolio__realized, .tm-portfolio__realized--more, .tm-realized-months, .tm-realized-months__row, .tm-row__sell, .tm-row__sell-sum'
+  const probe = opts.probe || '.tm-vs, .tm-card--overview > .tm-chips, .tm-card--overview .tm-index, .tm-jump a, .tm-row__name, .tm-dca__row, .tm-dca__state, .tm-portfolio__realized, .tm-portfolio__realized--more, .tm-realized-months, .tm-realized-months__row, .tm-row__sell, .tm-row__sell-sum, .tm-more, .tm-more__toggle, .tm-more__panel, .tm-more__panel .tm-btn'
 
   if (opts.serveOnly) {
     for (const lang of langs) {
