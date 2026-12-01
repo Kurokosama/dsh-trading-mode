@@ -4881,6 +4881,41 @@ await check('detail news: a card with nothing in it stops pretending to be a col
   return 'empty news card sized to its content';
 });
 
+await check('ledger: the realized record can leave the browser and be cleared on purpose', () => {
+  const { realizedCsv, ZH } = internals;
+  assert(typeof realizedCsv === 'function', 'the ledger CSV helper is not exported');
+
+  const at = Date.UTC(2026, 11, 1, 17, 5, 0);
+  const csv = realizedCsv([
+    { at, symbol: 'GOOGL', market: 'US', currency: 'USD', shares: 9, price: 296.87, avg: 262.1, pnl: 312.93 },
+    { at, symbol: 'BRK-B', market: 'US', currency: 'USD', shares: 1.5, price: 10, avg: 12, pnl: -1.5 },
+    { symbol: 'HALF', pnl: null },
+    null,
+  ]);
+  const lines = csv.split('\r\n');
+  assert(lines[0] === 'Sold at,Symbol,Market,Currency,Shares,Price,Average,Realized', `the header changed: ${lines[0]}`);
+  assert(lines.length === 3, `a malformed row reached the file: ${lines.length} lines`);
+  assert(lines[1] === '2026-12-01T17:05:00.000Z,GOOGL,US,USD,9,296.87,262.1,312.93', `the first row reads ${lines[1]}`);
+  assert(lines[2].includes('BRK-B') && lines[2].endsWith(',-1.5'), 'a loss must keep its sign');
+  assert(realizedCsv(null) === 'Sold at,Symbol,Market,Currency,Shares,Price,Average,Realized', 'an empty ledger must still write a header');
+
+  // A field with a comma has to survive a round trip through a sheet.
+  const quoted = realizedCsv([{ at, symbol: 'A,B', pnl: 1 }]);
+  assert(quoted.split('\r\n')[1].includes('"A,B"'), 'a comma in a field was not escaped');
+
+  const source = String(internals.WatchlistCard);
+  assert(source.includes('clearRealized()'), 'the panel cannot clear the ledger');
+  assert(source.includes('setClearArmed(true)'), 'clearing is not armed first');
+  assert(source.includes('Press again to clear'), 'the armed state is not announced');
+  assert(source.includes('saveTextFile(`realized-'), 'the ledger cannot leave the browser');
+  assert(source.includes('realizedCsv(realized)'), 'the export does not use the CSV helper');
+  assert(String(internals.CSS).includes('.tm-realized-months__acts {'), 'the actions row has no layout');
+  assert(String(internals.CSS).includes('.tm-btn--danger {'), 'the clear button has no danger tone');
+  assert(ZH['Press again to clear'] === '再按一次清空', 'the armed label has no translation');
+  assert(ZH['Download the ledger as a spreadsheet'] === '把已实现账本下载成表格', 'the export tooltip has no translation');
+  return 'ledger export and clear';
+});
+
 console.log(`  ${passed}/${passed + failed} checks passed, ${failed} failed`);
 for (const line of failures) console.log(`  · ${line}`);
 report({ title: 'client', required: true, passed, failed, skipped: 0, skipReasons: [], failures, ok: failed === 0 });
