@@ -3154,8 +3154,8 @@ await check('positions: the total remembers what it was worth, one point a day',
   assert(internals.historyPoints([{ at: day, value: 900 }], 56, 14, 30) === null, 'one point cannot draw a line');
   assert(internals.makeT('zh')('{n}d', { n: 30 }) === '30 天', 'the window label is localised');
   const zhT = internals.makeT('zh');
-  assert(zhT('recording…') === '记录中…', 'a single day says it is still recording');
-  assert(/记录满两天/.test(zhT('A change appears once two days have been recorded')), 'the tooltip explains the wait');
+  assert(zhT('trend from tomorrow') === '明日起有趋势', 'a single day says what it is waiting for');
+  assert(/连续两天/.test(zhT('A trend needs two days of records; today is the first')), 'the tooltip explains the wait');
   assert(internals.CSS.includes('.tm-portfolio__trend--first'), 'the pending state has its own style');
   const wide = internals.historyPoints(both.USD, 240, 48, 30);
   assert(wide && wide.count === 2 && wide.points !== line.points, 'the same series redraws at another size');
@@ -5300,6 +5300,20 @@ await check('detail head: the day is measured against the market, not against no
   assert(source.includes('trendClass(relativePct(data.changePct, benchmarkPct))'), 'the readout is not tinted by the gap');
   assert(ZH['today vs S&P {gap}'] === '今日相对标普 {gap}', 'the label has no translation');
   return 'day measured against the market';
+});
+
+await check('totals: the first day of history says what it is waiting for', () => {
+  const { ZH } = internals;
+  const source = String(internals.WatchlistCard);
+  // 「记录中…」 looked like a spinner that never finished; the panel is not busy.
+  assert(!source.includes("t('recording…')"), 'the totals line still claims to be recording');
+  assert(source.includes("t('trend from tomorrow')"), 'the first-day chip lost its label');
+  assert(source.includes("t('A trend needs two days of records; today is the first')"), 'the first-day chip lost its explanation');
+  assert(/tm-portfolio__trend--first/.test(source), 'the first-day chip is no longer distinguishable');
+  assert(ZH['trend from tomorrow'] === '明日起有趋势', 'the new label has no translation');
+  assert(ZH['A trend needs two days of records; today is the first'] === '趋势要连续两天都有记录，今天这版已经记下第一天', 'the new explanation has no translation');
+  assert(ZH['recording…'] === undefined, 'the old spinner label is still translated and can come back');
+  return 'first-day chip explains itself';
 });
 
 console.log(`  ${passed}/${passed + failed} checks passed, ${failed} failed`);
