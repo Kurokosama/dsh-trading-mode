@@ -4983,6 +4983,38 @@ await check('cards: every head is the same height so bodies start on one line', 
   return 'card heads aligned';
 });
 
+await check('alerts: the state line names the rule that fired, in both languages', () => {
+  const { firedRuleText, alertBoundsText, makeT, ZH } = internals;
+  assert(typeof firedRuleText === 'function', 'the fired-rule helper is not exported');
+
+  const zh = makeT('zh');
+  const en = makeT('en');
+  const quote = { changePct: 1 };
+  assert(firedRuleText({ above: 260 }, null, 300, null, quote, 'USD', zh) === '高于 $260.00', 'the price ceiling is not named');
+  assert(firedRuleText({ below: 320 }, null, 300, null, quote, 'USD', zh) === '低于 $320.00', 'the price floor is not named');
+  assert(firedRuleText(null, { price: 290, armed: true }, 280, null, quote, 'USD', zh) === '止损 $290.00', 'the armed stop is not named');
+  assert(firedRuleText({ loss: 10 }, null, 300, { pct: -12 }, quote, 'USD', zh) === '最大亏损 10%', 'the drawdown is not named');
+  assert(firedRuleText({ move: 5 }, null, 300, null, { changePct: -6 }, 'USD', zh) === '日内下跌 5%', 'a down move is not named');
+  assert(firedRuleText({ move: 5 }, null, 300, null, { changePct: 6 }, 'USD', zh) === '日内上涨 5%', 'an up move is not named');
+  assert(firedRuleText({ above: 400 }, null, 300, null, quote, 'USD', zh) === '', 'a quiet bound must not name anything');
+  // An unarmed stop is a plan, not an alarm: it can never be the reason.
+  assert(firedRuleText(null, { price: 290 }, 280, null, quote, 'USD', zh) === '', 'an unarmed stop fired');
+  assert(firedRuleText({ above: 260, move: 5 }, null, 300, null, { changePct: 7 }, 'USD', en) === 'above $260.00', 'the rule order changed');
+
+  // The label carries a percent sign of its own, so the old string printed it twice.
+  const bounds = alertBoundsText({ above: 260, loss: 20, move: 5 }, zh, 'USD');
+  assert(bounds.includes('最大亏损 20%'), `the drawdown reads ${bounds}`);
+  assert(!bounds.includes('最大亏损 % 20%'), 'the drawdown still prints two percent signs');
+  assert(bounds.includes('单日波动 5%'), `the daily move reads ${bounds}`);
+  assert(!bounds.includes('单日波动 % 5%'), 'the daily move still prints two percent signs');
+  assert(ZH['max loss {n}%'] === '最大亏损 {n}%' && ZH['day move {n}%'] === '单日波动 {n}%', 'the sentence keys are missing');
+
+  const source = String(internals.DetailView);
+  assert(source.includes('const reason = hit ? firedRuleText('), 'the detail row never computes the reason');
+  assert(source.includes("hit ? t('triggered') + (reason ? ` · ${reason}` : '')"), 'the state line does not print the reason');
+  return 'fired rule named';
+});
+
 console.log(`  ${passed}/${passed + failed} checks passed, ${failed} failed`);
 for (const line of failures) console.log(`  · ${line}`);
 report({ title: 'client', required: true, passed, failed, skipped: 0, skipReasons: [], failures, ok: failed === 0 });
