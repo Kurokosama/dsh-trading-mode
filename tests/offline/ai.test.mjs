@@ -1106,6 +1106,61 @@ await check('the brief can be written without a model, and it says so', () => {
     return 'the floor ranks by distance and caps repetition';
   });
 
+  await check('1.2: a wide sector spread reads as rotation, a narrow one stays quiet', () => {
+    const board = (rows) => buildBriefInput({
+      stocks: [{ symbol: 'GOOGL', quote: { price: 300, changePct: 0.4 } }],
+      sectors: rows,
+    });
+    const wide = board([
+      { symbol: 'XLE', en: 'Energy', zh: '能源', changePct: 2.4 },
+      { symbol: 'XLK', en: 'Technology', zh: '科技', changePct: -1.9 },
+      { symbol: 'XLF', en: 'Financials', zh: '金融', changePct: 0.3 },
+      { symbol: 'XLV', en: 'Health Care', zh: '医疗', changePct: -0.2 },
+      { symbol: 'XLY', en: 'Consumer Discretionary', zh: '可选消费', changePct: 0.1 },
+    ]);
+    assert.equal(wide.sectors.length, 5, 'the board rides the brief input');
+    const zh = derivedSuggestions(wide, 'zh');
+    assert.ok(zh.some((line) => /能源 \+2\.4%、科技 −1\.9%/.test(line)), `zh names both ends, got ${JSON.stringify(zh)}`);
+    assert.ok(zh.some((line) => /板块之间差了 4\.3 个百分点/.test(line)), 'zh states the spread');
+    assert.ok(zh.some((line) => /轮动/.test(line)), 'zh says what the spread means');
+    const en = derivedSuggestions(wide, 'en');
+    assert.ok(en.some((line) => /Energy \+2\.4% against Technology −1\.9%/.test(line)), 'en names both ends');
+    assert.ok(en.some((line) => /4\.3 points/.test(line)), 'en states the spread');
+
+    const narrow = board([
+      { symbol: 'XLE', en: 'Energy', zh: '能源', changePct: 0.4 },
+      { symbol: 'XLK', en: 'Technology', zh: '科技', changePct: -0.3 },
+      { symbol: 'XLF', en: 'Financials', zh: '金融', changePct: 0.2 },
+      { symbol: 'XLV', en: 'Health Care', zh: '医疗', changePct: 0.1 },
+    ]);
+    assert.ok(
+      !derivedSuggestions(narrow, 'zh').some((line) => /板块之间差了/.test(line)),
+      'a 0.7-point spread is one tide, not rotation',
+    );
+
+    const thin = board([
+      { symbol: 'XLE', en: 'Energy', zh: '能源', changePct: 3.4 },
+      { symbol: 'XLK', en: 'Technology', zh: '科技', changePct: -2.9 },
+      { symbol: 'XLF', en: 'Financials', zh: '金融', changePct: 0.2 },
+    ]);
+    assert.ok(
+      !derivedSuggestions(thin, 'zh').some((line) => /板块之间差了/.test(line)),
+      'three sectors are not a board',
+    );
+
+    const unlabelled = board([
+      { symbol: 'XLE', en: 'Energy', zh: '', changePct: 2.4 },
+      { symbol: 'XLK', en: 'Technology', changePct: -1.9 },
+      { symbol: 'XLF', en: 'Financials', zh: '金融', changePct: 0.3 },
+      { symbol: 'XLV', en: 'Health Care', zh: '医疗', changePct: -0.2 },
+    ]);
+    assert.ok(
+      derivedSuggestions(unlabelled, 'zh').some((line) => /Energy/.test(line)),
+      'a zh row without a label falls back to the english one',
+    );
+    return 'sector board colours the brief when the spread is wide';
+  });
+
   console.log(`\n=== ${passed}/${passed + failures.length} checks passed, ${failures.length} failed ===`);
   report();
   if (failures.length) {
