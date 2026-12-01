@@ -5193,6 +5193,39 @@ await check('quotes: a price-less row prints no percentage either', () => {
   return 'no percentage without a price';
 });
 
+await check('dividends: the ex-dividend day can be put on a calendar', () => {
+  const { exDividendIcs, makeT, ZH } = internals;
+  assert(typeof exDividendIcs === 'function', 'the calendar builder is not exported');
+  const zh = makeT('zh');
+  const en = makeT('en');
+  const at = Date.UTC(2026, 11, 7, 13, 0, 0);
+
+  const built = exDividendIcs({ exDividendDate: at }, 'GOOGL', zh);
+  assert(built.name === 'ex-dividend-GOOGL-2026-12-07.ics', `the file is named ${built.name}`);
+  assert(built.text.startsWith('BEGIN:VCALENDAR\r\n'), 'not a calendar file');
+  // The date is the rule, not a clock: an all-day entry cannot fire at the wrong hour.
+  assert(built.text.includes('DTSTART;VALUE=DATE:20261207'), 'the entry is not the ex-dividend day');
+  assert(!/DTSTART:\d{8}T/.test(built.text), 'the entry became a timed event');
+  assert(built.text.includes('SUMMARY:GOOGL 除息日 2026-12-07'), 'the summary lost the symbol or the day');
+  assert(built.text.includes('DESCRIPTION:想拿这次分红要在这天之前持有'), 'the rule is missing from the entry');
+  assert(built.text.includes('UID:tm-2026-12-07-dividend-0@'), 'the uid does not name the day and the kind');
+  assert(built.text.includes('END:VCALENDAR'), 'the calendar never closes');
+
+  const enBuilt = exDividendIcs({ exDividendDate: at }, 'BRK.B', en);
+  assert(enBuilt.name === 'ex-dividend-BRK.B-2026-12-07.ics', 'a dotted ticker broke the file name');
+  assert(enBuilt.text.includes('SUMMARY:BRK.B Ex-dividend'), 'the english summary is wrong');
+  assert(exDividendIcs({ exDividendDate: at }, 'A/B C', zh).name === 'ex-dividend-ABC-2026-12-07.ics', 'a hostile ticker reached the file name');
+  assert(exDividendIcs({}, 'X', zh) === null && exDividendIcs(null, 'X', zh) === null, 'a missing date must build nothing');
+
+  const source = String(internals.nextExDividend);
+  assert(source.includes("className: 'tm-earn__ics'"), 'the strip has no calendar button');
+  assert(source.includes('exDividendIcs(profile, symbol, tr)'), 'the button does not use the builder');
+  assert(String(internals.upcomingStrips).includes('nextExDividend(profile, translator, symbol)'), 'the symbol never reaches the strip');
+  assert(String(internals.CSS).includes('.tm-earn__ics {'), 'the button has no layout');
+  assert(ZH['Add to calendar'] === '加入日历', 'the button has no translation');
+  return 'ex-dividend on the calendar';
+});
+
 console.log(`  ${passed}/${passed + failed} checks passed, ${failed} failed`);
 for (const line of failures) console.log(`  · ${line}`);
 report({ title: 'client', required: true, passed, failed, skipped: 0, skipReasons: [], failures, ok: failed === 0 });
