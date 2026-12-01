@@ -641,12 +641,16 @@
   去掉该参数，并在缺字段时回落到 chart 的 `chartPreviousClose`。
 - **底部数据源打印成 JSON**：`status.chains` 不再 `JSON.stringify`，改为 `US: yahoo · HK: yahoo · …` 的可读形式。
 
-## 未发布
+
+## 0.8.2
+
+### 搜索与加密币
+
 
 把「搜索」和「添加股票」合并成同一件事：页面上只留顶部一个搜索框，结果以悬浮层出现，每行右侧的 `+` 直接加入自选。
 同时把加密货币从 8 枚磁贴扩成 20 枚，并支持像股票一样搜索、加自选。
 
-### 修复
+#### 修复
 
 - **搜索结果一直为空**：`/search` 的响应经 `service.envelope()` 包成 `{ data, meta }`，结果行实际在
   `payload.data.results`；客户端此前读 `payload.results`（永远 `undefined`），于是后端明明命中了股票，面板却一直显示
@@ -662,7 +666,7 @@
 - **加密货币加不进自选**：`POST /watchlist` 取报价时没带 `market`，裸 `BTC` 会被解析成美股。现在把请求里的 `market`
   一并传给 `getQuote()`。
 
-### 变更
+#### 变更
 
 - **币种更多**：市场总览的加密标签页从 8 枚（`BTC`…`TRX`）扩到 20 枚（新增 `AVAX`、`LINK`、`DOT`、`POL`、`SHIB`、`LTC`、
   `BCH`、`TON`、`XLM`、`UNI`、`ATOM`、`SUI`），每枚磁贴显示币名（`比特币` 等，来自 CoinLore 目录），并可直接点 `+`
@@ -677,13 +681,11 @@
 - **浏览清单改为按需展开**：`Add Stock` 按钮变成 `Browse listings`（`browseMode` 默认关闭），只做「按板块翻页看有哪些
   股票」，不再承担搜索。
 
-### 兼容性
+#### 兼容性
 
 - 无 `/api/trading/*` 路由或响应结构变更；请求/响应字段保持兼容。服务端缓存键改为按市场区分，旧缓存条目会自然过期。
   客户端改动在 `lib/client.js`，服务端在 `lib/trading/{config,service,api}.js`，测试在
   `tests/offline/{client,config,router}.test.mjs`。
-
-## 0.8.2
 
 修复 0.8.1 的五个问题（其中两个会造成数据损坏或安全例外失效），并补齐插件显示元数据。
 同时把 Trading Mode 从「只有会话标题栏能打开」的浮层，改成宿主左侧栏的常驻入口。

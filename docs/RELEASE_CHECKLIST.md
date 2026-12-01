@@ -91,6 +91,42 @@ instead):
       blocking commands (`npm run test:release`, `npm run check`) with the online probe left non-blocking.
 
 
+## 1e. Visual QA against the real components
+
+The offline suite renders components to strings, which cannot see layout, and cannot reach a branch whose
+data happens to be empty. `scripts/qa-home.mjs` closes both gaps: it boots the real `ApiRoutes` against a
+copy of the market cache, mounts the real `lib/client.js` in headless Chrome, and reports measured boxes.
+
+It needs Google Chrome and Node >= 20; it writes only under `qa-out/` (gitignored) and never touches
+`~/.dsh`. A clean run answers from the cache; the fixture's `net` line lists every request and any non-200
+is a failure, so an offline machine still exercises the product.
+
+- [ ] Home sweep, four widths x both languages x both schemes — expect `cards 8 sections 14 gaps 12 clipped 0`
+      on every line, exit `0`, and screenshots under `qa-out/`:
+      `node scripts/qa-home.mjs --width 1440,1180,900,640 --lang zh,en --theme light,dark`
+- [ ] Detail page sweep — expect `cards 11 sections 1 gaps 0 clipped 0` per line:
+      `node scripts/qa-home.mjs --width 1440,1180,900,640 --lang zh,en --theme light,dark --open detail`
+- [ ] Cross-instrument audit — the same page opened for a stock and for funds, because a fund's
+      `profile.sectors` / `profile.holdings` are non-empty and a stock's are not (a stock-only sweep once
+      hid a crash that unmounted the whole panel). Expect one line per symbol, every `crash 0`,
+      `clipped 0`, `refused 0`, and exit `0`:
+      `node scripts/qa-home.mjs --audit`
+- [ ] Half-written cache — the panel must survive a rate-limited or interrupted fetch. Expect
+      `cards 7 sections 12 gaps 10 clipped 0`, no `NaN`/`undefined` text in the metrics (`suspicious: []`),
+      and no refused request:
+      `node scripts/qa-home.mjs --broken --width 1440 --lang zh --theme light`
+      `node scripts/qa-home.mjs --broken --width 1440 --lang zh --theme light --open detail`
+- [ ] Any single symbol, when a review points at one: `node scripts/qa-home.mjs --open detail --symbol SCHD`
+      (also accepts `--search <text>` and `--earnings SYM:YYYY-MM-DD:session` to inject a date the live
+      calendar does not hold).
+- [ ] A run that reports `crash 1`, a non-empty `clipped` count, `FAIL (opened nothing)`, or a refused
+      request is a blocker: fix it or record why it is expected **in the changelog**, never silently.
+
+Two harness rules worth knowing before debugging it: page-side scripts inside the fixture must not contain
+backticks (they are generated inside a template literal), and Chrome's virtual clock freezes while a request
+is pending, so an interaction chain longer than roughly 800 ms will never finish.
+
+
 ## 2. Version and changelog
 
 - [ ] `package.json` `version` is the new semver value.
