@@ -162,9 +162,15 @@ const themes = opts.themes.length ? opts.themes : THEMES
 function corruptCache(file) {
   const raw = JSON.parse(fs.readFileSync(file, 'utf8'))
   const entries = raw && typeof raw === 'object' && raw.entries ? raw.entries : raw
+  // A key that no longer matches the cache shape must fail loudly: a sabotage
+  // fixture that sabotages nothing is worse than no fixture at all.
+  const missed = []
   const put = (key, mutate) => {
     const entry = entries[key]
-    if (!entry || typeof entry !== 'object') return
+    if (!entry || typeof entry !== 'object') {
+      missed.push(key)
+      return
+    }
     mutate(entry)
   }
   // The corrupted entries must stay authoritative too, or the next fetch repairs
@@ -195,7 +201,8 @@ function corruptCache(file) {
   put('quote:US:AAPL', (entry) => {
     if (entry.value) entry.value.timestamp = null
   })
-  put('profile:US:GOOGL', (entry) => {
+  // Profile entries are keyed without a market segment, unlike quotes and news.
+  put('profile:GOOGL', (entry) => {
     if (entry.value) {
       entry.value.sectors = {}
       entry.value.description = null
@@ -205,7 +212,11 @@ function corruptCache(file) {
   put('news:US:GOOGL', (entry) => {
     entry.value = 'oops'
   })
-  for (const key of ['quote:US:GOOGL', 'quote:US:SOXX', 'quote:US:VTI', 'quote:US:AAPL', 'news:US:GOOGL']) pin(key)
+  for (const key of ['quote:US:GOOGL', 'quote:US:SOXX', 'quote:US:VTI', 'quote:US:AAPL', 'profile:GOOGL', 'news:US:GOOGL']) {
+    if (entries[key]) pin(key)
+    else missed.push(key)
+  }
+  if (missed.length) throw new Error(`qa-home: the cache no longer holds ${missed.join(', ')} — the --broken run would prove nothing`)
   fs.writeFileSync(file, JSON.stringify(raw))
 }
 
