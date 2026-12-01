@@ -5283,6 +5283,25 @@ await check('earnings: the report day can be put on a calendar as an all-day eve
   return 'earnings day on a calendar';
 });
 
+await check('detail head: the day is measured against the market, not against nothing', () => {
+  const { relativePct, ZH } = internals;
+  assert(typeof relativePct === 'function', 'the relative-move helper is not exported');
+  assert(relativePct(1.38, 0.69) === 0.69, `a lead was mis-measured: ${relativePct(1.38, 0.69)}`);
+  assert(relativePct(-0.5, 1.2) === -1.7, 'a lag was mis-measured');
+  assert(relativePct(0, 0) === 0, 'a flat day is not zero difference');
+  assert(relativePct(null, 1) === null, 'a missing move must stay missing');
+  assert(relativePct(1, undefined) === null, 'a missing benchmark must stay missing');
+  assert(relativePct('1', 1) === null, 'a string must not be treated as a number');
+
+  const source = String(internals.DetailView);
+  assert(source.includes("apiGet('/indices?symbols=%5EGSPC'"), 'the S&P quote is not fetched');
+  assert(source.includes('relativePct(data && data.changePct, benchmarkPct)'), 'the readout does not use the helper');
+  assert(source.includes("t('today vs S&P {gap}'"), 'the readout lost its label');
+  assert(source.includes('trendClass(relativePct(data.changePct, benchmarkPct))'), 'the readout is not tinted by the gap');
+  assert(ZH['today vs S&P {gap}'] === '今日相对标普 {gap}', 'the label has no translation');
+  return 'day measured against the market';
+});
+
 console.log(`  ${passed}/${passed + failed} checks passed, ${failed} failed`);
 for (const line of failures) console.log(`  · ${line}`);
 report({ title: 'client', required: true, passed, failed, skipped: 0, skipReasons: [], failures, ok: failed === 0 });
