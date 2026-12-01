@@ -62,4 +62,6 @@ await suite.check('nothing in, nothing out', () => {
   return 'empty inputs stay empty';
 });
 
-process.exit(exitCodeFor(suite));
+// Same trap as calendar.test.mjs: exitCodeFor wants the finished result, not the
+// suite object — otherwise a failing check still exits 0 and reports nothing.
+process.exit(exitCodeFor(suite.finish()));

@@ -98,6 +98,19 @@ async function check(name, fn) {
   }
 }
 
+/**
+ * A date the helpers under test cannot outlive.
+ *
+ * `nextMacro` and `macroWatchNote` compare a row against the real clock, so a
+ * fixture typed as a literal is a slow fuse: the November rows below were
+ * correct until the calendar turned over, then quietly became "already
+ * released" and the checks failed for a reason that had nothing to do with the
+ * code (2026-12-01). Offsets are Eastern, because that is the clock the
+ * calendar is stamped in.
+ */
+const etDay = (offset = 0) =>
+  new Intl.DateTimeFormat('en-CA', { timeZone: 'America/New_York' }).format(new Date(Date.now() + offset * 86_400_000));
+
 function assert(condition, message) {
   if (!condition) throw new Error(message || 'assertion failed');
 }
@@ -1292,8 +1305,8 @@ await check('macro card: the curated calendar maps to bilingual, bilingual label
   assert(zhHint && /[\u4e00-\u9fff]/.test(zhHint), 'the macro hint must be localised');
   // Detail strip: only a release inside the next three days is rendered.
   const en = internals.makeT('en');
-  const now = { events: [{ kind: 'cpi', date: '2026-11-10', time: '08:30', ref: 'October CPI', days: 1 }] };
-  const far = { events: [{ kind: 'cpi', date: '2026-11-10', time: '08:30', ref: 'October CPI', days: 5 }] };
+  const now = { events: [{ kind: 'cpi', date: etDay(1), time: '08:30', ref: 'October CPI', days: 1 }] };
+  const far = { events: [{ kind: 'cpi', date: etDay(5), time: '08:30', ref: 'October CPI', days: 5 }] };
   const stripText = (node) => {
     if (node == null || typeof node === 'boolean') return '';
     if (typeof node === 'string' || typeof node === 'number') return String(node);
@@ -1305,7 +1318,7 @@ await check('macro card: the curated calendar maps to bilingual, bilingual label
   assert(internals.nextMacro(far, en) === null, 'a print five days out must stay silent on the detail page');
   assert(internals.nextMacro(null, en) === null, 'missing window data must stay silent');
   assert(snippet.includes('US CPI') && snippet.includes('08:30 ET'), `the strip must name the print and its ET time, got ${snippet}`);
-  assert(stripText(internals.nextMacro({ events: [{ kind: 'cpi', date: '2026-11-10', time: '08:30', ref: 'CPI', days: 1 }] }, zh)).includes('宏观数据'), 'the strip must localise in zh');
+  assert(stripText(internals.nextMacro({ events: [{ kind: 'cpi', date: etDay(1), time: '08:30', ref: 'CPI', days: 1 }] }, zh)).includes('宏观数据'), 'the strip must localise in zh');
   return '6 kind labels + hint resolve in zh; detail strip gates at 3 days';
 });
 
@@ -1475,32 +1488,37 @@ await check('detail page: a macro print inside two days is flagged before the re
   const note = internals.macroWatchNote
 
   // The server stamps `days`, so the note never does its own date arithmetic.
-  const today = note([{ kind: 'cpi', date: '2026-11-10', time: '08:30', days: 0 }], en)
+  // A row filed for today still has to be ahead of the reader: a print whose
+  // time has gone by is released, and a released print is never a warning (that
+  // is `eventPassedOf` doing its job). A fixture at 08:30 therefore stops being
+  // a warning every morning, so the "today" row asks for a clock the ET day
+  // cannot have passed yet.
+  const today = note([{ kind: 'cpi', date: etDay(0), time: '23:59', days: 0 }], en)
   assert(today && today.when === 'today', 'a release today is called today')
   assert(today.title === 'US CPI', 'the label comes from the shared macro table')
-  assert(today.detail === 'ET 08:30', 'the release time travels with it')
+  assert(today.detail === 'ET 23:59', 'the release time travels with it')
   assert(today.impact.includes('re-prices the whole tape'), 'and says what it does to a single name')
 
-  const tomorrow = note([{ kind: 'fomc', date: '2026-11-11', time: '14:00', days: 1 }], en)
+  const tomorrow = note([{ kind: 'fomc', date: etDay(1), time: '14:00', days: 1 }], en)
   assert(tomorrow && tomorrow.when === 'tomorrow', 'a release tomorrow is called tomorrow')
   assert(tomorrow.title === 'FOMC decision', 'FOMC keeps its own label')
   assert(tomorrow.impact.includes('size new entries'), 'tomorrow warns about sizing, not about today')
 
   // Three days out is not this decision: the board already lists it.
-  assert(note([{ kind: 'jobs', date: '2026-11-13', time: '08:30', days: 3 }], en) === null, 'a release later in the week is not a note')
+  assert(note([{ kind: 'jobs', date: etDay(3), time: '08:30', days: 3 }], en) === null, 'a release later in the week is not a note')
   assert(note([], en) === null, 'an empty table says nothing')
   assert(note(null, en) === null, 'a failed request says nothing')
 
   // The detail page hands this helper what `/macro` actually answers: an envelope
   // object with the releases under `events` (lib/trading/api.js). Passing that
   // object used to throw "rows.find is not a function" and blank the whole page.
-  const envelope = { today: '2026-11-10', verifiedOn: 'x', count: 1, events: [{ kind: 'cpi', date: '2026-11-11', time: '08:30', days: 1 }] }
+  const envelope = { today: '2026-11-10', verifiedOn: 'x', count: 1, events: [{ kind: 'cpi', date: etDay(1), time: '08:30', days: 1 }] }
   const fromEnvelope = note(envelope, en)
   assert(fromEnvelope && fromEnvelope.when === 'tomorrow' && fromEnvelope.title === 'US CPI', 'the helper reads the events list out of the envelope')
   assert(note({ today: '2026-11-10', count: 0, events: [] }, en) === null, 'an empty envelope still says nothing')
   assert(note({ today: '2026-11-10' }, en) === null, 'an envelope with no events list does not throw')
 
-  const cn = note([{ kind: 'fomc', date: '2026-11-10', time: '14:00', days: 0 }], zh)
+  const cn = note([{ kind: 'fomc', date: etDay(0), time: '14:00', days: 0 }], zh)
   assert(cn.when === '今天' && cn.detail === 'ET 14:00', 'the Chinese note keeps the time code')
   assert(cn.impact.includes('整盘会一起重新定价'), 'and its own impact sentence')
   assert(zh('Macro day') === '宏观日', 'the label localises')
@@ -1716,7 +1734,9 @@ await check('event board: closures and expiries keep their own wording', async (
 await check('event board: three calendars merge into one chronological, filterable list', async () => {
   const zh = internals.makeT('zh');
   const en = internals.makeT('en');
-  const merge = internals.mergeEventRows;
+  // One November week, read at a pinned moment: whether a row has been released
+  // is then a property of the fixture instead of the day the suite runs.
+  const merge = (board, opts = {}) => internals.mergeEventRows(board, { now: new Date('2026-11-09T13:00:00Z'), ...opts });
   assert(typeof merge === 'function', 'the board exposes its merge for tests');
   const payload = {
     today: '2026-11-09',
@@ -1816,7 +1836,9 @@ await check('event board: three calendars merge into one chronological, filterab
 
 await check('event board: the two-day window is the desk view, not a planning view', async () => {
   const zh = internals.makeT('zh')
-  const merge = internals.mergeEventRows
+  // The same pinned November week as the check above: the desk view has to be
+  // judged on its window, not on which row the real clock has already burned.
+  const merge = (board, opts = {}) => internals.mergeEventRows(board, { now: new Date('2026-11-09T13:00:00Z'), ...opts })
   const payload = {
     today: '2026-11-09',
     bySymbol: {
@@ -1869,7 +1891,9 @@ await check('event board: a long window shows the near dates first and holds the
 })
 
 await check('event board: the held switch drops the reports the reader does not own', async () => {
-  const merge = internals.mergeEventRows;
+  // One November week, read at a pinned moment: whether a row has been released
+  // is then a property of the fixture instead of the day the suite runs.
+  const merge = (board, opts = {}) => internals.mergeEventRows(board, { now: new Date('2026-11-09T13:00:00Z'), ...opts });
   const zh = internals.makeT('zh');
   const payload = {
     today: '2026-11-09',
@@ -1908,7 +1932,9 @@ await check('event board: the held switch drops the reports the reader does not 
 });
 
 await check('event board: the major scope keeps what moves the index and what is owned', async () => {
-  const merge = internals.mergeEventRows;
+  // One November week, read at a pinned moment: whether a row has been released
+  // is then a property of the fixture instead of the day the suite runs.
+  const merge = (board, opts = {}) => internals.mergeEventRows(board, { now: new Date('2026-11-09T13:00:00Z'), ...opts });
   // The seed list is spelled out in one place and tests read it, so a renamed
   // ticker cannot silently become "too small for the board".
   assert(internals.MEGA_CAPS.includes('AAPL') && internals.MEGA_CAPS.includes('TSM'), 'the mega-cap list is seeded');
@@ -2389,6 +2415,12 @@ await check('benchmark: the board is compared to the index as a plain average', 
   const source = String(I.MarketOverview)
   assert(source.includes('tm-vs'), 'the overview draws the line')
   assert(source.includes("market === 'US'"), 'only the US tab compares against the S&P')
+  // The line is the index band's own caption: it spans the tile grid, so its
+  // left edge is the tiles' left edge and nothing empty can sit above it.
+  assert(/\.tm-vs \{[^}]*grid-column: 1 \/ -1[^}]*\}/.test(I.CSS), 'the line spans the tile grid it belongs to')
+  assert(/\.tm-vs \{[^}]*border-bottom/.test(I.CSS), 'the caption closes with the same hairline the card head uses')
+  assert(source.includes('MARKET_ORDER.length > 1'), 'the market chip row needs a second market to be a control')
+  assert(source.indexOf("'tm-indices'") < source.indexOf("'tm-vs'"), 'the line is drawn inside the index band, not loose above it')
   return 'equal-weight board next to the S&P'
 })
 
@@ -4185,4 +4217,13 @@ await check('event board: a print whose published time has gone by stops being a
   assert(internals.eventPassedOf({ date: '2026-11-10' }) === false, 'a row with no clock is never called finished')
   return 'finished rows are named as finished in both languages; reminder and banner skip them; the shared stamp is unchanged'
 })
+
+// The runner judges a suite by its exit code and by the report line it writes
+// (tests/offline/run.mjs); this file printed FAIL lines but always exited 0, so
+// three expired fixtures sat here without ever failing a build. A suite that
+// cannot fail is not evidence, so report the totals and set the code.
+console.log(`  ${passed}/${passed + failed} checks passed, ${failed} failed`);
+for (const line of failures) console.log(`  · ${line}`);
+report({ title: 'client', required: true, passed, failed, skipped: 0, skipReasons: [], failures, ok: failed === 0 });
+process.exit(failed ? 1 : 0);
 

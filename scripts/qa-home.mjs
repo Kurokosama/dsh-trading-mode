@@ -1,0 +1,771 @@
+#!/usr/bin/env node
+/**
+ * Home-page visual QA harness (dev tool, not part of the offline test gate).
+ *
+ * What it does: mounts the REAL `TradingApp` from `lib/client.js` in headless
+ * Chrome, served by the REAL `ApiRoutes` over a copy of the market cache that
+ * already sits in `~/.dsh/trading-mode`. The panel therefore draws the user's own
+ * symbols with real quotes — no placeholder markup, no hand-written HTML.
+ *
+ * Why a committed fixture: a layout change can only be reviewed against a render
+ * that can be produced again. Previous rounds built these mounts in `/tmp` and
+ * lost them; this one is reproducible from the repository alone.
+ *
+ * Output, under `qa-out/` (gitignored):
+ *   home-<width>-<lang>-<theme>.png   the screenshot
+ *   metrics-<width>-<lang>-<theme>.json  measurements: card boxes, column overflow,
+ *                                        clipped text, and the vertical GAPS between
+ *                                        home sections (the blank-band detector)
+ * and the same measurements as a compact table on stdout.
+ *
+ * Usage:
+ *   node scripts/qa-home.mjs                                  # the full matrix
+ *   node scripts/qa-home.mjs --width 1440 --lang zh --theme light
+ *   node scripts/qa-home.mjs --probe '.tm-vs,.tm-card--overview .tm-chips'
+ *   node scripts/qa-home.mjs --keep-server                # print the URL, wait for a key
+ *
+ * Chrome is located from $QA_CHROME, else the standard macOS path.
+ */
+
+import fs from 'node:fs'
+import http from 'node:http'
+import os from 'node:os'
+import path from 'node:path'
+import { spawn } from 'node:child_process'
+import { fileURLToPath } from 'node:url'
+
+import { FileCachePersist } from '../lib/trading/persist.js'
+import { StockUniverse } from '../lib/trading/universe.js'
+import { MarketDataService } from '../lib/trading/service.js'
+import { ApiRoutes } from '../lib/trading/api.js'
+import { makeWatchlistItem } from '../lib/trading/watchlist.js'
+import { setAllowUnfencedLoopback } from '../lib/trading/config.js'
+import { buildBriefInput, localBrief, normalizeBrief } from '../lib/trading/ai.js'
+
+const HERE = path.dirname(fileURLToPath(import.meta.url))
+const ROOT = path.resolve(HERE, '..')
+const OUT = process.env.QA_OUT || path.join(ROOT, 'qa-out')
+const FIXTURE_HOME = path.join(OUT, 'fixture-home')
+const USER_ID = 'qa-fixture-user'
+
+/** The user's real watchlist, in the order the panel shows it (2026-11-30 screenshot). */
+const WATCHLIST = ['GOOGL', 'SOXX', 'SCHG', 'VGT', 'VXUS', 'VTI', 'VOO', 'LLY', 'SCHD', 'UBER', 'AAPL']
+
+/** A plausible held book, so the 持仓/Held paths and the account card are exercised. */
+const POSITIONS = {
+  VTI: { price: 231.4, shares: 12 },
+  VOO: { price: 549.2, shares: 4 },
+  GOOGL: { price: 262.1, shares: 9 },
+  VGT: { price: 61.8, shares: 30 },
+  UBER: { price: 71.4, shares: 15 },
+  SCHD: { price: 27.9, shares: 40 },
+}
+
+/** Armed alert plans, so the alert chips and the alert log are exercised. */
+const ALERTS = {
+  AAPL: { below: 250 },
+  GOOGL: { above: 260 },
+  UBER: { move: 5 },
+}
+
+const WIDTHS = [1440, 1180, 900, 640]
+const LANGS = ['zh', 'en']
+const THEMES = ['light', 'dark']
+
+// ------------------------------------------------------------------------ args
+
+const argv = process.argv.slice(2)
+const opts = {
+  width: null,
+  height: null,
+  lang: null,
+  theme: null,
+  probe: '',
+  keepServer: false,
+  serveOnly: false,
+  help: false,
+}
+for (let i = 0; i < argv.length; i += 1) {
+  const arg = argv[i]
+  if (arg === '--width') opts.width = Number(argv[++i])
+  else if (arg === '--height') opts.height = Number(argv[++i])
+  else if (arg === '--lang') opts.lang = argv[++i]
+  else if (arg === '--theme') opts.theme = argv[++i]
+  else if (arg === '--probe') opts.probe = argv[++i]
+  else if (arg === '--keep-server') opts.keepServer = true
+  else if (arg === '--serve-only') opts.serveOnly = true
+  else if (arg === '--help' || arg === '-h') opts.help = true
+  else {
+    console.error(`qa-home: unknown argument ${arg}`)
+    console.error('usage: node scripts/qa-home.mjs [--width N] [--height N] [--lang zh|en] [--theme light|dark] [--probe CSS] [--keep-server] [--serve-only]')
+    process.exit(2)
+  }
+}
+if (opts.help) {
+  console.log('see the header comment of scripts/qa-home.mjs')
+  process.exit(0)
+}
+const widths = opts.width ? [opts.width] : WIDTHS
+const langs = opts.lang ? [opts.lang] : LANGS
+const themes = opts.theme ? [opts.theme] : THEMES
+
+// ------------------------------------------------------------------ fixture data
+
+/**
+ * Copy the live market cache / universe / settings into a private fixture home.
+ * The harness must never write the user's real files, and a run must not depend
+ * on what the upstream providers happen to answer today.
+ */
+function seedFixtureHome() {
+  const sourceDir = path.join(process.env.DSH_HOME || path.join(os.homedir(), '.dsh'), 'trading-mode')
+  const targetDir = path.join(FIXTURE_HOME, 'trading-mode')
+  fs.mkdirSync(targetDir, { recursive: true })
+  for (const file of ['market-cache.json', 'universe.json', 'settings.json']) {
+    const from = path.join(sourceDir, file)
+    if (!fs.existsSync(from)) continue
+    fs.copyFileSync(from, path.join(targetDir, file))
+  }
+  if (!fs.existsSync(path.join(targetDir, 'market-cache.json'))) {
+    console.error(`qa-home: no market cache at ${from}; run the panel once (or point DSH_HOME at a home that has one)`)
+    process.exit(1)
+  }
+  return targetDir
+}
+
+const QUIET = {
+  info: () => {},
+  warn: () => {},
+  error: () => {},
+  debug: () => {},
+  child: () => QUIET,
+}
+const logger = () => QUIET
+
+/**
+ * A watchlist store stand-in that answers with the fixture rows. `ApiRoutes` only
+ * needs the same method surface; the rows themselves are built by the shipped
+ * `makeWatchlistItem`, so their shape is the production shape.
+ */
+function fixtureWatchlist(userId) {
+  const rows = WATCHLIST.map((symbol, index) => makeWatchlistItem({ symbol }, userId, index))
+  return {
+    backend: 'fixture',
+    async list() {
+      return rows.slice()
+    },
+    async get(_userId, symbol) {
+      return rows.find((row) => row.symbol === symbol) || null
+    },
+    async add(_userId, input) {
+      const row = makeWatchlistItem(input, userId, rows.length)
+      rows.push(row)
+      return rows.slice()
+    },
+    async remove(_userId, symbol) {
+      const at = rows.findIndex((row) => row.symbol === symbol)
+      if (at >= 0) rows.splice(at, 1)
+      return rows.slice()
+    },
+    async reorder(_userId, order) {
+      rows.sort((a, b) => order.indexOf(a.symbol) - order.indexOf(b.symbol))
+      return rows.slice()
+    },
+    async clear() {
+      rows.length = 0
+      return []
+    },
+    info() {
+      return { backend: 'fixture', count: rows.length }
+    },
+    async dispose() {},
+  }
+}
+
+/**
+ * A deterministic brief: the shipped offline brief generator (`localBrief`) run
+ * through the shipped normaliser, over the real quotes. The card shows the same
+ * fields and the same arithmetic a live model answer would produce, and the text
+ * is reproducible from the repository — which is what a layout review needs.
+ */
+function fixtureAi() {
+  const briefFor = async (snapshot, opts = {}) => {
+    const lang = opts.lang === 'zh' ? 'zh' : 'en'
+    const input = buildBriefInput(snapshot)
+    const brief = normalizeBrief(localBrief(input, lang), input, lang)
+    return {
+      brief,
+      meta: {
+        model: 'fixture-local-brief',
+        provider: 'fixture',
+        lang,
+        stocksTracked: input.stocks.length,
+        dataAsOf: input.asOf,
+        stocks: input.stocks.map((s) => s.symbol),
+      },
+    }
+  }
+  return {
+    available: true,
+    status: () => ({
+      available: true,
+      state: 'ready',
+      reason: null,
+      route: { provider: 'fixture', model: 'local-brief' },
+      lastRoute: { provider: 'fixture', model: 'local-brief' },
+      calls: 0,
+      failures: 0,
+      lastError: null,
+      maxTokens: 0,
+      timeoutMs: 0,
+    }),
+    watchlistBrief: briefFor,
+    analyzeStock: async (snapshot, o = {}) => ({
+      analysis: normalizeAnalysisLike(snapshot, o.lang),
+    }),
+    newsDigest: async () => ({ digest: null, local: true }),
+  }
+}
+
+function normalizeAnalysisLike() {
+  return {
+    summary: 'Fixture analysis for the detail view.',
+    sentiment: 'neutral',
+    confidence: 0.5,
+    keyPoints: [],
+    risks: [],
+    levels: [],
+  }
+}
+
+async function buildApi(dataDir, lang) {
+  const cachePersist = new FileCachePersist({ filePath: path.join(dataDir, 'market-cache.json'), logger })
+  const universe = new StockUniverse({ logger, filePath: path.join(dataDir, 'universe.json') })
+  await universe.init()
+  const service = await new MarketDataService({ logger, cachePersist, universe }).init()
+  const api = new ApiRoutes({
+    service,
+    ai: fixtureAi(),
+    watchlist: fixtureWatchlist(USER_ID),
+    settings: {
+      async get() {
+        return { userId: USER_ID, lang, updatedAt: null, storage: 'fixture' }
+      },
+      async set() {},
+      info: () => ({ backend: 'fixture' }),
+    },
+    identity: () => ({ id: USER_ID, source: 'fixture', persistent: true }),
+    version: 'qa',
+    logger,
+    /** No host fence here; the loopback debugging exception is what this is for. */
+    connection: null,
+    config: { problems: [] },
+  })
+  return { api, service }
+}
+
+// ------------------------------------------------------------------------ server
+
+function startServer({ api, lang, probe }) {
+  const reactPath = path.join(ROOT, 'node_modules/react/umd/react.production.min.js')
+  const reactDomPath = path.join(ROOT, 'node_modules/react-dom/umd/react-dom.production.min.js')
+  const assets = {
+    '/static/react.js': fs.readFileSync(reactPath, 'utf8'),
+    '/static/react-dom.js': fs.readFileSync(reactDomPath, 'utf8'),
+    '/client.js': fs.readFileSync(path.join(ROOT, 'lib/client.js'), 'utf8'),
+  }
+  const server = http.createServer((req, res) => {
+    const url = new URL(req.url || '/', 'http://127.0.0.1')
+    if (url.pathname.startsWith('/api/trading')) {
+      api.handle(req, res).catch((err) => {
+        res.writeHead(500, { 'content-type': 'application/json' })
+        res.end(JSON.stringify({ ok: false, error: { code: 'QA_SERVER', message: String(err && err.message) } }))
+      })
+      return
+    }
+    // The harness page is per-variant: ?lang= and ?theme= pick the variant the
+    // page mounts, so one server answers every width/theme combination.
+    if (url.pathname === '/' || url.pathname === '/index.html') {
+      const theme = url.searchParams.get('theme') === 'dark' ? 'dark' : 'light'
+      const body = homeHtml({ lang, theme, probe: url.searchParams.get('probe') ?? probe })
+      res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' })
+      res.end(body)
+      return
+    }
+    const body = assets[url.pathname]
+    if (body === undefined) {
+      res.writeHead(404).end('not found')
+      return
+    }
+    res.writeHead(200, {
+      'content-type': url.pathname.endsWith('.js') ? 'text/javascript; charset=utf-8' : 'text/html; charset=utf-8',
+      'cache-control': 'no-store',
+    })
+    res.end(body)
+  })
+  return new Promise((resolve) => {
+    server.listen(0, '127.0.0.1', () => resolve(server))
+  })
+}
+
+/**
+ * The page. It is a harness, not a second implementation: React UMD, then the
+ * module loader stub the DSH client provides, then the real `apply(ctx)` whose
+ * registered `main` panel is what gets mounted — the same tree the host mounts.
+ */
+function homeHtml({ lang, theme, probe }) {
+  const config = { lang, theme, probe: probe ? probe.split(',').map((s) => s.trim()).filter(Boolean) : [] }
+  return `<!doctype html>
+<html lang="${lang}">
+<head>
+<meta charset="utf-8">
+<title>TM-QA</title>
+<style>
+  html, body { margin: 0; padding: 0; background: var(--tmqa-bg, #f6f7f9); }
+  #qa-metrics { font: 11px/1.4 ui-monospace, Menlo, monospace; white-space: pre-wrap; padding: 8px; }
+</style>
+<script src="/static/react.js"></script>
+<script src="/static/react-dom.js"></script>
+<script>
+  window.__QA__ = ${JSON.stringify(config)}
+  window.__QA_POSITIONS__ = ${JSON.stringify(POSITIONS)}
+  window.__QA_ALERTS__ = ${JSON.stringify(ALERTS)}
+  window.__ModuleLoader__ = {
+    load: ({ id, factory }) => {
+      window.__TM = factory((name) => {
+        if (name === 'react') return window.React
+        throw new Error('qa-home: unsupported require("' + name + '")')
+      })
+    },
+  }
+</script>
+<script src="/client.js"></script>
+</head>
+<body>
+<div id="root"></div>
+<script>
+(function () {
+  const mod = window.__TM
+  const internals = (mod && mod._internals) || {}
+  const rootEl = document.getElementById('root')
+
+  // Local storage seeds: the panel keeps positions, alert plans and the alert log
+  // in the browser, so the held paths are part of the fixture too.
+  const keyOf = (symbol) => {
+    try {
+      return internals.trackKey ? internals.trackKey({ symbol, market: 'US' }) : symbol
+    } catch (_) {
+      return symbol
+    }
+  }
+  const seeds = { 'tm-costs': window.__QA_POSITIONS__, 'tm-alerts': window.__QA_ALERTS__ }
+  for (const [name, raw] of Object.entries(seeds)) {
+    const map = {}
+    for (const [symbol, value] of Object.entries(raw || {})) map[keyOf(symbol)] = value
+    try {
+      localStorage.setItem(name, JSON.stringify(map))
+    } catch (_) {
+      /* storage may be unavailable; the panel degrades the same way the host does */
+    }
+  }
+
+  let mountRender = null
+  const noop = () => () => {}
+  const themeService = {
+    getTheme: () => ({ active: { colorScheme: window.__QA__.theme } }),
+    setTheme: () => {},
+  }
+  const localeService = { getLocale: () => ({ active: window.__QA__.lang }), subscribe: () => () => {} }
+  const ctx = {
+    get: (name) => (name === 'theme' ? themeService : name === 'locale' ? localeService : undefined),
+    on: noop,
+    effect: () => {},
+    logger: () => console,
+    slots: {
+      inject: (_name, callback) => {
+        try {
+          callback()
+        } catch (error) {
+          window.__QA_ERROR__ = String((error && error.message) || error)
+        }
+        return () => {}
+      },
+      register: (spec, render) => {
+        if (spec && spec.name === 'main') mountRender = render
+        return () => {}
+      },
+    },
+  }
+
+  try {
+    mod.apply(ctx)
+  } catch (error) {
+    window.__QA_ERROR__ = 'apply() threw: ' + String((error && error.message) || error)
+  }
+  if (!mountRender) {
+    window.__QA_ERROR__ = window.__QA_ERROR__ || 'no main panel was registered'
+  } else {
+    try {
+      window.ReactDOM.createRoot(rootEl).render(mountRender())
+    } catch (error) {
+      window.__QA_ERROR__ = 'render threw: ' + String((error && error.message) || error)
+    }
+  }
+
+  // ---------------------------------------------------------------- measurements
+  // Reported through a virtual timer so a fixed wall clock (and a fixed
+  // --virtual-time-budget) always measures the same settled page.
+  function rect(el) {
+    const r = el.getBoundingClientRect()
+    return { x: Math.round(r.x), y: Math.round(r.y), w: Math.round(r.width), h: Math.round(r.height) }
+  }
+  function describe(el) {
+    const cls = (el.className && typeof el.className === 'string' ? el.className : '').trim().split(/\\s+/).filter(Boolean)
+    const label = cls.length ? '.' + cls.slice(0, 3).join('.') : el.tagName.toLowerCase()
+    return { el: label, text: (el.textContent || '').replace(/\\s+/g, ' ').trim().slice(0, 90) }
+  }
+  function path(el) {
+    const parts = []
+    let node = el
+    for (let depth = 0; node && node.nodeType === 1 && depth < 6; depth += 1) {
+      const cls = (node.className && typeof node.className === 'string' ? node.className : '').trim().split(/\\s+/).filter(Boolean)
+      parts.unshift(cls.length ? node.tagName.toLowerCase() + '.' + cls.slice(0, 2).join('.') : node.tagName.toLowerCase())
+      node = node.parentElement
+    }
+    return parts.join(' > ')
+  }
+  function measure() {
+    const out = { viewport: { w: window.innerWidth, h: window.innerHeight }, lang: window.__QA__.lang, theme: window.__QA__.theme }
+    if (window.__QA_ERROR__) out.error = window.__QA_ERROR__
+    const doc = document.scrollingElement || document.documentElement
+    out.page = { scrollWidth: doc.scrollWidth, clientWidth: doc.clientWidth, scrollHeight: doc.scrollHeight }
+    out.horizontalOverflow = doc.scrollWidth > doc.clientWidth + 1
+
+    const page = document.querySelector('.tm-page')
+    if (!page) {
+      out.error = out.error || 'no .tm-page rendered'
+      return out
+    }
+    out.pageScheme = page.className
+
+    // Vertical gaps between top-level home blocks: the blank-band detector.
+    // The cards live under .tm-home (HomeView's own flex column), not under
+    // .tm-page, which only holds header/body/footer.
+    const home = page.querySelector('.tm-home') || page.querySelector('.tm-body') || page
+    const blocks = [...home.children].filter((el) => {
+      const r = el.getBoundingClientRect()
+      return r.height > 0 && r.width > 0
+    })
+    out.sectionScope = describe(home).el
+    out.sections = blocks.map((el) => ({ ...describe(el), ...rect(el) }))
+    out.gaps = []
+    for (let i = 1; i < blocks.length; i += 1) {
+      const a = rect(blocks[i - 1])
+      const b = rect(blocks[i])
+      const gap = b.y - (a.y + a.h)
+      if (gap > 12) out.gaps.push({ between: describe(blocks[i - 1]).el + ' → ' + describe(blocks[i]).el, px: gap })
+    }
+
+    // Cards: the box each one actually occupies, plus the bands inside it in the
+    // order a reader meets them. An empty band (no text) or a band that only
+    // holds one control is the 'blank band' symptom the screenshot showed.
+    out.cards = [...document.querySelectorAll('.tm-card')].map((card) => ({
+      ...describe(card),
+      ...rect(card),
+      bands: [...card.children].map((el) => ({ ...describe(el), ...rect(el) })),
+    }))
+
+    // Index tiles: grid columns and the width of the widest row, so a ragged or
+    // squeezed grid is visible as a number.
+    out.grids = [...document.querySelectorAll('.tm-indices, .tm-tiles, .tm-pair')].map((el) => {
+      const box = rect(el)
+      const kids = [...el.children].map((kid) => rect(kid))
+      const rows = new Map()
+      for (const kid of kids) rows.set(kid.y, (rows.get(kid.y) || 0) + kid.w)
+      return {
+        ...describe(el),
+        ...box,
+        children: kids.length,
+        rowWidths: [...rows.entries()].sort((a, b) => a[0] - b[0]).map(([y, w]) => ({ y, w })),
+        overflow: box.w > box.clientWidth + 1,
+      }
+    })
+
+    // Text that is clipped by its own box — the usual first symptom of a squeeze.
+    out.clipped = [...document.querySelectorAll('.tm-card *')]
+      .filter((el) => el.scrollWidth > el.clientWidth + 1 && (el.textContent || '').trim().length > 0)
+      .map((el) => ({ ...describe(el), ...rect(el), scrollWidth: el.scrollWidth, path: path(el) }))
+      .slice(0, 30)
+
+    // Named probes, asked for from the command line.
+    out.probe = []
+    for (const selector of window.__QA__.probe) {
+      for (const el of document.querySelectorAll(selector)) {
+        const box = rect(el)
+        out.probe.push({ selector, ...describe(el), ...box, clientWidth: el.clientWidth, scrollWidth: el.scrollWidth, parent: path(el.parentElement) })
+      }
+    }
+    return out
+  }
+
+  function report() {
+    let data = null
+    for (let attempt = 0; attempt < 40; attempt += 1) {
+      data = measure()
+      const settled = data.sections && data.sections.length > 0 && !data.pending
+      if (settled) break
+      // Nothing to wait on: take the page as it is.
+      break
+    }
+    window.__QA_RESULT__ = data
+    const pre = document.createElement('pre')
+    pre.id = 'qa-metrics'
+    pre.textContent = 'QA_JSON ' + JSON.stringify(data)
+    document.body.appendChild(pre)
+  }
+  setTimeout(report, 1200)
+})()
+</script>
+</body>
+</html>`
+}
+
+// ----------------------------------------------------------------------- chrome
+
+function chromePath() {
+  const candidates = [
+    process.env.QA_CHROME,
+    '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
+    '/Applications/Chromium.app/Contents/MacOS/Chromium',
+  ].filter(Boolean)
+  for (const candidate of candidates) {
+    if (fs.existsSync(candidate)) return candidate
+  }
+  return null
+}
+
+let chromeLaunches = 0
+
+async function runChrome({ chrome, url, width, height, outPng, dumpDom, lang, scale = 1 }) {
+  /**
+   * Two traps live here, and both used to surface as the same `ETIMEDOUT`.
+   *
+   * 1. Chrome must be launched asynchronously. `spawnSync` freezes this
+   *    process's event loop, and this process is also the fixture's HTTP
+   *    server — so the page's own bootstrap/quotes requests would sit
+   *    unanswered while the launch blocked, and the run died at the 120s
+   *    timeout with no dump at all.
+   * 2. A shared profile cannot be reused across launches: killing a headless
+   *    run leaves SingletonLock / SingletonSocket behind, the next launch sees
+   *    a lock for a dead pid and never exits. One throwaway profile per launch
+   *    cannot go stale and keeps parallel variants from colliding.
+   */
+  const profile = path.join(OUT, 'chrome-profile', `run-${process.pid}-${++chromeLaunches}`)
+  fs.mkdirSync(profile, { recursive: true })
+  const cleanup = () => {
+    try {
+      fs.rmSync(profile, { recursive: true, force: true })
+    } catch {
+      /* the launched instance may still hold a file; the dir is gitignored */
+    }
+  }
+  const args = [
+    '--headless',
+    '--disable-gpu',
+    '--hide-scrollbars',
+    '--no-first-run',
+    '--no-default-browser-check',
+    '--disable-component-update',
+    '--disable-extensions',
+    '--no-pings',
+    '--disable-background-networking',
+    `--user-data-dir=${profile}`,
+    `--window-size=${width},${height}`,
+    `--force-device-scale-factor=${scale}`,
+    `--lang=${lang === 'zh' ? 'zh-CN' : 'en-US'}`,
+    /**
+     * `--virtual-time-budget` fast-forwards timers, which is what a settled
+     * measurement needs: the page's own report runs on a 1200ms timer, and the
+     * fixture answers from the cache so virtual time never stalls on a request.
+     * `--timeout` (wall clock, waits for the page to go quiet) dumps 0 bytes for
+     * this page — the app's own refresh timers keep it from ever going quiet —
+     * and `--dump-dom` together with `--screenshot` hangs, so each variant runs
+     * Chrome twice with one output each.
+     */
+    `--virtual-time-budget=${Number(process.env.QA_CHROME_VTIME || 30000)}`,
+  ]
+  if (dumpDom) args.push('--dump-dom')
+  if (outPng) args.push(`--screenshot=${outPng}`)
+  args.push(url)
+  return await new Promise((resolve) => {
+    const child = spawn(chrome, args, { stdio: ['ignore', 'pipe', 'pipe'] })
+    let stdout = ''
+    let stderr = ''
+    child.stdout.on('data', (chunk) => {
+      stdout += chunk
+    })
+    child.stderr.on('data', (chunk) => {
+      // Chrome's macOS noise is verbose; only the tail is ever useful.
+      stderr = (stderr + chunk).slice(-8000)
+    })
+    // Same 120s budget spawnSync used to apply, so a wedged launch still fails
+    // the variant instead of hanging the whole run.
+    const timer = setTimeout(() => {
+      child.kill('SIGKILL')
+      cleanup()
+      resolve({ ok: false, error: 'chrome ETIMEDOUT after 120s' })
+    }, 120000)
+    child.on('error', (err) => {
+      clearTimeout(timer)
+      cleanup()
+      resolve({ ok: false, error: String(err.message || err) })
+    })
+    child.on('close', (code) => {
+      clearTimeout(timer)
+      cleanup()
+      if (code !== 0) {
+        resolve({ ok: false, error: `chrome exited ${code}: ${(stderr || stdout).slice(-400)}` })
+        return
+      }
+      if (dumpDom && !stdout.trim()) {
+        resolve({ ok: false, error: 'chrome produced an empty dump' })
+        return
+      }
+      resolve({ ok: true, dom: dumpDom ? stdout : null, stderr })
+    })
+  })
+}
+
+function parseMetrics(dom) {
+  const match = /QA_JSON (\{.*?\})\n?<\/pre>/s.exec(dom || '')
+  if (!match) return null
+  try {
+    return JSON.parse(match[1])
+  } catch {
+    return null
+  }
+}
+
+// ------------------------------------------------------------------------ main
+
+function formatTable(metrics) {
+  const lines = []
+  lines.push(`  page ${metrics.page.clientWidth}x${metrics.page.scrollHeight} scrollW ${metrics.page.scrollWidth}${metrics.horizontalOverflow ? '  ⚠ HORIZONTAL OVERFLOW' : ''}`)
+  for (const gap of metrics.gaps || []) lines.push(`  gap ${gap.px}px  ${gap.between}`)
+  for (const grid of metrics.grids || []) {
+    const widths = (grid.rowWidths || []).map((row) => row.w).join(' ')
+    lines.push(`  grid ${grid.el} box ${grid.w} children ${grid.children} rows [${widths}]${grid.overflow ? '  ⚠ OVERFLOW' : ''}`)
+  }
+  for (const clipped of (metrics.clipped || []).slice(0, 8)) {
+    lines.push(`  clipped ${clipped.path} text "${clipped.text}" ${clipped.w}<${clipped.scrollWidth}`)
+  }
+  for (const probe of metrics.probe || []) {
+    lines.push(`  probe ${probe.selector} → ${probe.el} box ${probe.w}x${probe.h} at ${probe.x},${probe.y} text "${probe.text}"`)
+  }
+  return lines.join('\n')
+}
+
+async function main() {
+  const chrome = chromePath()
+  if (!chrome) {
+    console.error('qa-home: no Chrome binary found. Set QA_CHROME to the executable path.')
+    process.exit(1)
+  }
+  fs.mkdirSync(OUT, { recursive: true })
+  const dataDir = seedFixtureHome()
+  setAllowUnfencedLoopback(true)
+
+  // A slow or blocked upstream must not hang the fixture: every upstream call is
+  // capped and counted, so the report also says whether the render needed the
+  // network at all. The cache is the intended source of truth here.
+  const upstreamMs = Number(process.env.QA_UPSTREAM_MS || 4000)
+  const upstream = new Map()
+  const nativeFetch = globalThis.fetch
+  globalThis.fetch = (url, init = {}) => {
+    const key = String(url).slice(0, 150)
+    upstream.set(key, (upstream.get(key) || 0) + 1)
+    const signal = typeof AbortSignal.timeout === 'function' ? AbortSignal.timeout(upstreamMs) : init.signal
+    return Promise.race([
+      nativeFetch(url, { ...init, signal }),
+      new Promise((_, reject) => {
+        const timer = setTimeout(() => reject(new Error(`qa-home: upstream exceeded ${upstreamMs}ms: ${key}`)), upstreamMs)
+        if (timer.unref) timer.unref()
+      }),
+    ])
+  }
+
+  const probe = opts.probe || '.tm-vs, .tm-card--overview > .tm-chips, .tm-card--overview .tm-index, .tm-jump a, .tm-row__name'
+
+  // One API + server per language: the settings store answers in that language.
+  const servers = new Map()
+  for (const lang of langs) {
+    const built = await buildApi(dataDir, lang)
+    const server = await startServer({ api: built.api, lang, probe })
+    servers.set(lang, { server, built })
+  }
+  if (opts.serveOnly) {
+    console.log(`fixture data dir: ${dataDir}`)
+    for (const [lang, { server }] of servers) {
+      const port = server.address().port
+      for (const theme of themes) {
+        console.log(`${lang}/${theme}: http://127.0.0.1:${port}/?theme=${theme}`)
+      }
+      console.log(`  api http://127.0.0.1:${port}/api/trading/bootstrap`)
+    }
+    console.log('press Ctrl+C to stop')
+    await new Promise(() => {})
+  }
+
+  let failures = 0
+  for (const lang of langs) {
+    const { server } = servers.get(lang)
+    const port = server.address().port
+    for (const width of widths) {
+      const height = opts.height || Math.min(2000, Math.max(1200, Math.round(width * 1.05)))
+      for (const theme of themes) {
+        const tag = `home-${width}-${lang}-${theme}`
+        const png = path.join(OUT, `${tag}.png`)
+        const url = `http://127.0.0.1:${port}/?theme=${theme}&probe=${encodeURIComponent(probe)}`
+        const dump = await runChrome({ chrome, url, width, height, outPng: null, dumpDom: true, lang })
+        const metrics = parseMetrics(dump.dom)
+        if (!dump.ok || !metrics) {
+          fs.writeFileSync(path.join(OUT, `${tag}-dom.html`), dump.dom || '')
+          console.log(`${tag}: ${dump.ok ? `no metrics in the dumped DOM (${(dump.dom || '').length}B)` : `CHROME FAILED — ${dump.error}`} — saved ${tag}-dom.html`)
+          failures += 1
+          continue
+        }
+        const shot = await runChrome({ chrome, url, width, height, outPng: png, dumpDom: false, lang })
+        if (!shot.ok) console.log(`${tag}: screenshot failed — ${shot.error}`)
+        fs.writeFileSync(path.join(OUT, `metrics-${width}-${lang}-${theme}.json`), JSON.stringify(metrics, null, 2))
+        const pngSize = fs.existsSync(png) ? fs.statSync(png).size : 0
+        const rendered = (metrics.cards || []).length
+        console.log(`${tag}: cards ${rendered} sections ${(metrics.sections || []).length} gaps ${(metrics.gaps || []).length} clipped ${(metrics.clipped || []).length}${metrics.error ? '  ⚠ ' + metrics.error : ''}  png ${pngSize}B`)
+        console.log(formatTable(metrics))
+        if (metrics.error || !rendered) failures += 1
+      }
+    }
+  }
+
+  if (opts.keepServer) {
+    for (const [lang, { server }] of servers) {
+      console.log(`serving the ${lang} fixture on http://127.0.0.1:${server.address().port}/ — press Ctrl+C to stop`)
+    }
+    await new Promise(() => {})
+  }
+  for (const { server, built } of servers.values()) {
+    server.close()
+    built.api.dispose()
+  }
+  if (upstream.size) {
+    const rows = [...upstream.entries()].sort((a, b) => b[1] - a[1]).slice(0, 15)
+    console.log(`\nupstream calls (${upstream.size} distinct URLs) — a clean fixture answers from the cache:`)
+    for (const [url, n] of rows) console.log(`  ${n}x ${url}`)
+  }
+
+  console.log(`\nqa-home: ${failures ? `${failures} variant(s) need attention` : 'all variants rendered'} — artifacts in ${OUT}`)
+  process.exit(failures ? 1 : 0)
+}
+
+main().catch((err) => {
+  console.error(`qa-home: ${err && err.stack}`)
+  process.exit(1)
+})

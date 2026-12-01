@@ -120,4 +120,7 @@ await suite.check('one dead date does not sink the whole window', async () => {
   assert.match(window.failed[0].error, /timed out/);
 });
 
-exitCodeFor(suite);
+// The exit code is what the runner reads, so it has to come from the finished
+// result: handing over the suite object returned 0 even after a failure, which
+// made this file's checks decorative.
+process.exit(exitCodeFor(suite.finish()));

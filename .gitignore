@@ -7,6 +7,9 @@ dist/
 *.tgz
 *.tar.gz
 
+# local visual-QA artifacts (scripts/qa-home.mjs)
+qa-out/
+
 # local runtime state
 *.log
 .dsh/
