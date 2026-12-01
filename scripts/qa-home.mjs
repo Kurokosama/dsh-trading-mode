@@ -52,6 +52,13 @@ const USER_ID = 'qa-fixture-user'
 /** The user's real watchlist, in the order the panel shows it (2026-11-30 screenshot). */
 const WATCHLIST = ['GOOGL', 'SOXX', 'SCHG', 'VGT', 'VXUS', 'VTI', 'VOO', 'LLY', 'SCHD', 'UBER', 'AAPL']
 
+/** The month key of `n` months before the run day (YYYY-MM). */
+function monthsAgo(n) {
+  const d = new Date()
+  const m = new Date(d.getFullYear(), d.getMonth() - n, 1)
+  return `${m.getFullYear()}-${String(m.getMonth() + 1).padStart(2, '0')}`
+}
+
 /** A plausible held book, so the 持仓/Held paths and the account card are exercised. */
 // Recurring buys render as a card of their own, so the fixture carries plans too.
 // The numbers are arbitrary demo values on purpose: this file is committed to a
@@ -60,6 +67,10 @@ const DCA_PLANS = [
   { symbol: 'VTI', market: 'US', amount: 150, day: 1, lastMonth: '' },
   { symbol: 'VXUS', market: 'US', amount: 50, day: 15, lastMonth: '' },
   { symbol: 'SOXX', market: 'US', amount: 100, day: 28, lastMonth: '' },
+  // One plan that has quietly sat out three months, so the chip's "how many
+  // months behind" path is on screen. Relative to the run day: a literal month
+  // would read differently every time the fixture ages.
+  { symbol: 'SCHG', market: 'US', amount: 80, day: 10, lastMonth: monthsAgo(3) },
 ]
 
 const POSITIONS = {

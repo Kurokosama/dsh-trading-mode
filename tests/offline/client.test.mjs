@@ -4367,6 +4367,47 @@ await check('recurring buys: the day, the month and the average survive arithmet
   return 'the plan clamps its day, counts its month, averages its fills and drops half-written rows';
 })
 
+await check('recurring buys: a plan that sat out several months says how many', async () => {
+  const { dcaState, dcaMissed, dcaStateText, makeT } = internals;
+  const en = makeT('en');
+  const zh = makeT('zh');
+  const now = new Date(2026, 11, 5, 9);
+  const plan = { symbol: 'VTI', market: 'US', amount: 150, day: 1, lastMonth: '' };
+  // Never logged: only the month currently due counts. A plan added yesterday
+  // must not inherit a history it never had.
+  assert(dcaMissed(plan, now) === 1, `a plan never logged owes this month only, got ${dcaMissed(plan, now)}`);
+  assert(dcaState(plan, now).missed === 1, 'the state carries the count next to the days');
+  // Logged in September: October, November and December (due on the 1st) went by.
+  assert(dcaMissed({ ...plan, lastMonth: '2026-09' }, now) === 3, `three months behind, got ${dcaMissed({ ...plan, lastMonth: '2026-09' }, now)}`);
+  // A due date still ahead of today is not a miss.
+  assert(dcaMissed({ ...plan, day: 28, lastMonth: '2026-10' }, now) === 1, 'November\'s buy is behind, December\'s is not yet');
+  assert(dcaMissed({ ...plan, day: 20, lastMonth: '' }, now) === 0, 'a plan whose day has not arrived asks nothing');
+  // A month already recorded leaves nothing behind it.
+  assert(dcaMissed({ ...plan, lastMonth: '2026-12' }, now) === 0, 'a logged month has nothing behind it');
+  // Two years is the cap: the number is a nudge, not an audit.
+  assert(dcaMissed({ ...plan, lastMonth: '2019-01' }, now) === 24, `the count stops at 24, got ${dcaMissed({ ...plan, lastMonth: '2019-01' }, now)}`);
+  // A broken month reads as "never logged" rather than inventing a start date.
+  assert(dcaMissed({ ...plan, lastMonth: 'nope' }, now) === 1, 'a malformed month counts this month only');
+  // The chip says the count, and a single late month keeps the day arithmetic.
+  const multi = dcaStateText(dcaState({ ...plan, lastMonth: '2026-09' }, now), en);
+  assert(multi === en('{n} months behind', { n: 3 }), `the chip counts months when more than one is behind, got ${multi}`);
+  assert(zh('{n} months behind', { n: 3 }) === '3 期未记', `the chinese chip counts too, got ${zh('{n} months behind', { n: 3 })}`);
+  // Behind outranks "due today": otherwise a plan three months late would say
+  // "due today" on the first of every month and never mention the backlog.
+  const dueToday = dcaStateText(dcaState({ ...plan, lastMonth: '2026-09' }, new Date(2026, 11, 1, 9)), en);
+  assert(dueToday === en('{n} months behind', { n: 3 }), `being behind outranks the calendar, got ${dueToday}`);
+  // The colour follows the message, not the calendar.
+  const { dcaToneOf } = internals;
+  assert(dcaToneOf({ kind: 'later', missed: 2 }) === 'late', 'a backlog wears the warning tone');
+  assert(dcaToneOf({ kind: 'logged', missed: 0 }) === 'logged', 'a recorded month stays calm');
+  assert(dcaToneOf({ kind: 'soon', missed: 0 }) === 'soon', 'an ordinary upcoming buy keeps its own tone');
+  const single = dcaStateText(dcaState(plan, now), en);
+  assert(single === en('Due {n} days ago', { n: 4 }), `one late month still says the days, got ${single}`);
+  const logged = dcaStateText(dcaState({ ...plan, lastMonth: '2026-12' }, now), en);
+  assert(logged === en('Logged this month'), `a recorded month says so, got ${logged}`);
+  return 'a plan that missed several months says the count; one late month keeps saying the days';
+})
+
 // The runner judges a suite by its exit code and by the report line it writes
 // (tests/offline/run.mjs); this file printed FAIL lines but always exited 0, so
 // three expired fixtures sat here without ever failing a build. A suite that
