@@ -947,4 +947,14 @@ await suite.check('redactDiagnostic keeps identifiers while hiding infrastructur
   return 'URL/IP/path redacted, symbols untouched';
 });
 
+await suite.check('news: a cache entry that is not a list is treated as no news', async () => {
+  // The guard lives in the service, so assert the source shape: the point is that
+  // a half-written cache entry can never reach the route as a broken list.
+  const { readFile } = await import('node:fs/promises');
+  const source = await readFile(new URL('../../lib/trading/service.js', import.meta.url), 'utf8');
+  assert.ok(source.includes('const rows = Array.isArray(result.value) ? result.value : [];'), 'getNews no longer guards the cached shape');
+  assert.ok(source.includes("return this.envelope(rows, result, { freshnessKind: 'news' });"), 'the guarded list is not what gets enveloped');
+  return 'news shape guarded';
+});
+
 process.exit(exitCodeFor(suite.finish()));

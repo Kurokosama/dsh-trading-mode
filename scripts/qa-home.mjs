@@ -109,6 +109,7 @@ const opts = {
   themes: [],
   probe: '',
   open: '',
+  broken: false,
   search: '',
   keepServer: false,
   serveOnly: false,
@@ -127,12 +128,13 @@ for (let i = 0; i < argv.length; i += 1) {
     else opts.help = true
   }
   else if (arg === '--search') opts.search = argv[++i]
+  else if (arg === '--broken') opts.broken = true
   else if (arg === '--keep-server') opts.keepServer = true
   else if (arg === '--serve-only') opts.serveOnly = true
   else if (arg === '--help' || arg === '-h') opts.help = true
   else {
     console.error(`qa-home: unknown argument ${arg}`)
-    console.error('usage: node scripts/qa-home.mjs [--width N] [--height N] [--lang zh|en] [--theme light|dark] [--probe CSS] [--open cost|sell|detail|realized|more|scroll] [--search TEXT] [--keep-server] [--serve-only]')
+    console.error('usage: node scripts/qa-home.mjs [--broken] [--width N] [--height N] [--lang zh|en] [--theme light|dark] [--probe CSS] [--open cost|sell|detail|realized|more|scroll] [--search TEXT] [--keep-server] [--serve-only]')
     process.exit(2)
   }
 }
@@ -151,6 +153,62 @@ const themes = opts.themes.length ? opts.themes : THEMES
  * The harness must never write the user's real files, and a run must not depend
  * on what the upstream providers happen to answer today.
  */
+/**
+ * Breaks a few cache entries on purpose. Every screen has to survive a cache that
+ * came back half-written — a field dropped, a number turned into a string, a list
+ * replaced by an object — because that is what a rate-limited or interrupted fetch
+ * leaves behind. `--broken` runs the panel against exactly that.
+ */
+function corruptCache(file) {
+  const raw = JSON.parse(fs.readFileSync(file, 'utf8'))
+  const entries = raw && typeof raw === 'object' && raw.entries ? raw.entries : raw
+  const put = (key, mutate) => {
+    const entry = entries[key]
+    if (!entry || typeof entry !== 'object') return
+    mutate(entry)
+  }
+  // The corrupted entries must stay authoritative too, or the next fetch repairs
+  // them and the run proves nothing: pin them fresh with a week of TTL.
+  const pin = (key) => {
+    const entry = entries[key]
+    if (!entry || typeof entry !== 'object') return
+    entry.storedAt = Date.now()
+    entry.ttl = 7 * 24 * 3600 * 1000
+  }
+  put('quote:US:GOOGL', (entry) => {
+    if (entry.value) {
+      delete entry.value.price
+      delete entry.value.change
+      delete entry.value.timestamp
+    }
+  })
+  put('quote:US:SOXX', (entry) => {
+    if (entry.value) {
+      entry.value.change = '2.86'
+      entry.value.changePct = null
+      entry.value.volume = 'many'
+    }
+  })
+  put('quote:US:VTI', (entry) => {
+    if (entry.value) entry.value.price = null
+  })
+  put('quote:US:AAPL', (entry) => {
+    if (entry.value) entry.value.timestamp = null
+  })
+  put('profile:US:GOOGL', (entry) => {
+    if (entry.value) {
+      entry.value.sectors = {}
+      entry.value.description = null
+      entry.value.ratings = []
+    }
+  })
+  put('news:US:GOOGL', (entry) => {
+    entry.value = 'oops'
+  })
+  for (const key of ['quote:US:GOOGL', 'quote:US:SOXX', 'quote:US:VTI', 'quote:US:AAPL', 'news:US:GOOGL']) pin(key)
+  fs.writeFileSync(file, JSON.stringify(raw))
+}
+
 function seedFixtureHome() {
   const sourceDir = path.join(process.env.DSH_HOME || path.join(os.homedir(), '.dsh'), 'trading-mode')
   const targetDir = path.join(FIXTURE_HOME, 'trading-mode')
@@ -164,7 +222,8 @@ function seedFixtureHome() {
     console.error(`qa-home: no market cache at ${from}; run the panel once (or point DSH_HOME at a home that has one)`)
     process.exit(1)
   }
-  // The real watchlist stores the name it was added with, so a fixture row built
+
+  if (opts.broken) corruptCache(path.join(targetDir, 'market-cache.json'))  // The real watchlist stores the name it was added with, so a fixture row built
   // from a bare symbol renders the symbol twice and every width report is a lie.
   // Read the cached quotes back and hand the rows the same names production has.
   const cache = JSON.parse(fs.readFileSync(path.join(targetDir, 'market-cache.json'), 'utf8'))
@@ -713,6 +772,11 @@ function homeHtml({ lang, theme, probe, open, search }) {
     // Cards: the box each one actually occupies, plus the bands inside it in the
     // order a reader meets them. An empty band (no text) or a band that only
     // holds one control is the 'blank band' symptom the screenshot showed.
+    // A half-written cache must never reach the reader as the word "NaN".
+    out.suspicious = Array.from(document.querySelectorAll('.tm-page *'))
+      .filter((node) => node.children.length === 0 && /\b(NaN|undefined|Infinity)\b/.test(node.textContent || ''))
+      .slice(0, 8)
+      .map((node) => (node.className || node.tagName) + ': ' + String(node.textContent).trim().slice(0, 60))
     out.cards = [...document.querySelectorAll('.tm-card')].map((card) => ({
       ...describe(card),
       ...rect(card),

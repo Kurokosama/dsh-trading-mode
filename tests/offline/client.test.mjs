@@ -5172,6 +5172,27 @@ await check('scrolling: a long page offers a way back and starts the next one at
   return 'back to top and scroll reset';
 });
 
+await check('quotes: a price-less row prints no percentage either', () => {
+  const { priced } = internals;
+  assert(typeof priced === 'function', 'the priced helper is not exported');
+  assert(priced({ price: 297.69 }) === true, 'a numeric price is priced');
+  assert(priced({ price: 0 }) === true, 'a zero price is still a price');
+  assert(priced({ price: null }) === false, 'a null price is not priced');
+  assert(priced({ price: '297.69' }) === false, 'a string price is not a price');
+  assert(priced({ changePct: 1.2 }) === false, 'a percentage without a price is not a quote');
+  assert(priced(null) === false && priced(undefined) === false, 'a missing quote is not priced');
+
+  const row = String(internals.WatchRow);
+  assert(row.includes("priced(quote) ? signed(quote.change, 2) : '—'"), 'the change still renders without a price');
+  assert(row.includes("priced(quote) ? percent(change) : ''"), 'the percentage still renders without a price');
+  assert(row.includes("priced(quote) ? trendClass(change) : ''"), 'a price-less row still carries a tone');
+
+  const detail = String(internals.DetailView);
+  assert(detail.includes('data && isNum(data.price) ?'), 'the detail price falls back to a dash');
+  assert(detail.includes("priced(data) ? `${signed(data.change, 2)}  ${percent(data.changePct)}`"), 'the detail change renders without a price');
+  return 'no percentage without a price';
+});
+
 console.log(`  ${passed}/${passed + failed} checks passed, ${failed} failed`);
 for (const line of failures) console.log(`  · ${line}`);
 report({ title: 'client', required: true, passed, failed, skipped: 0, skipReasons: [], failures, ok: failed === 0 });
