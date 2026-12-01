@@ -114,6 +114,7 @@ const opts = {
   search: '',
   keepServer: false,
   serveOnly: false,
+  audit: false,
   help: false,
 }
 for (let i = 0; i < argv.length; i += 1) {
@@ -132,11 +133,12 @@ for (let i = 0; i < argv.length; i += 1) {
   else if (arg === '--search') opts.search = argv[++i]
   else if (arg === '--broken') opts.broken = true
   else if (arg === '--keep-server') opts.keepServer = true
+  else if (arg === '--audit') opts.audit = true
   else if (arg === '--serve-only') opts.serveOnly = true
   else if (arg === '--help' || arg === '-h') opts.help = true
   else {
     console.error(`qa-home: unknown argument ${arg}`)
-    console.error('usage: node scripts/qa-home.mjs [--broken] [--width N] [--height N] [--lang zh|en] [--theme light|dark] [--probe CSS] [--open cost|sell|detail|realized|more|scroll] [--search TEXT] [--symbol TICKER] [--keep-server] [--serve-only]')
+    console.error('usage: node scripts/qa-home.mjs [--broken] [--width N] [--height N] [--lang zh|en] [--theme light|dark] [--probe CSS] [--open cost|sell|detail|realized|more|scroll] [--search TEXT] [--symbol TICKER] [--audit] [--keep-server] [--serve-only]')
     process.exit(2)
   }
 }
@@ -718,12 +720,21 @@ function homeHtml({ lang, theme, probe, open, search, symbol }) {
       const wanted = String(window.__QA__.symbol || '').toUpperCase()
       let target = rows[0]
       if (wanted) {
+        // An asked-for symbol that is not on screen must not silently become row
+        // one: that is how an audit of a stranger ticker "passes" as another stock.
+        target = null
         for (const row of rows) {
           const mark = row.querySelector('.tm-row__sym')
           if (mark && mark.textContent.trim().toUpperCase() === wanted) {
             target = row
             break
           }
+        }
+        if (!target) {
+          window.__QA_CLICK__.wanted = wanted
+          window.__QA_CLICK__.opened = null
+          window.__QA_ERROR__ = window.__QA_ERROR__ || 'no row for ' + wanted
+          return
         }
       }
       window.__QA_CLICK__.wanted = wanted || null
@@ -1070,6 +1081,50 @@ async function main() {
     console.log(`fixture data dir: ${dataDir}`)
     console.log('press Ctrl+C to stop')
     await new Promise(() => {})
+  }
+
+  if (opts.audit) {
+    // Branches that render only when a list is non-empty (a fund's sectors and
+    // holdings, a fund's rating distribution) are dead code on a stock, so the
+    // panel passed every previous check while those cards could not render at
+    // all. Open one stock and several funds, and refuse to pass on a crash.
+    // Only symbols the fixture watchlist holds: an audit of a stranger ticker would
+    // measure whichever row it fell back to (the guard below makes that loud, but
+    // the default list has to be honest in the first place).
+    const symbols = opts.symbol ? [String(opts.symbol).toUpperCase()] : ['GOOGL', 'SCHD', 'SOXX', 'VXUS', 'VTI', 'AAPL']
+    const lang = langs[0] || 'zh'
+    const theme = themes[0] || 'light'
+    const width = widths[0] || 1440
+    const height = opts.height || 2400
+    const built = await buildApi(dataDir, lang, `qa-audit-${lang}`)
+    const server = await startServer({ api: built.api, lang, probe })
+    const port = server.address().port
+    let bad = 0
+    console.log('symbol  cards  clipped  crash  refused  verdict')
+    try {
+      for (const symbol of symbols) {
+        const url = `http://127.0.0.1:${port}/?theme=${theme}&probe=${encodeURIComponent(probe)}&open=detail&symbol=${encodeURIComponent(symbol)}`
+        const dump = await runChrome({ chrome, url, width, height, outPng: null, dumpDom: true, lang })
+        const metrics = parseMetrics(dump.dom)
+        const cards = metrics ? (metrics.cards || []).length : 0
+        const clipped = metrics ? (metrics.clipped || []).length : -1
+        const crash = metrics && metrics.click ? Number(metrics.click.crash || 0) : -1
+        const refused = metrics ? (metrics.net || []).filter((rec) => rec.status && rec.status !== 200).length : -1
+        const opened = metrics && metrics.click ? String(metrics.click.opened || '') : ''
+        const stray = opened.toUpperCase() !== symbol
+        const ok = Boolean(metrics) && !crash && !stray && cards >= 5 && clipped === 0 && refused === 0
+        if (!ok) bad += 1
+        console.log(
+          `${symbol.padEnd(7)}${String(cards).padStart(6)}${String(clipped).padStart(9)}${String(crash).padStart(7)}${String(refused).padStart(9)}  ${ok ? 'ok' : `FAIL${stray ? ` (opened ${opened || 'nothing'})` : ''}`}`,
+        )
+      }
+    } finally {
+      await new Promise((resolve) => server.close(resolve))
+      built.api.dispose()
+    }
+    console.log(bad ? `audit: ${bad} of ${symbols.length} symbols failed` : `audit: all ${symbols.length} symbols rendered`)
+    process.exitCode = bad ? 1 : 0
+    return
   }
 
   let failures = 0
