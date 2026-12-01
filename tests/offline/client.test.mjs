@@ -5345,6 +5345,35 @@ await check('status: the header says where state lives, not the path where it li
   return 'backend labels';
 });
 
+await check('totals: the day is put next to the index instead of beside a bare percent', () => {
+  const { bookTodayPct, relativePct, ZH } = internals;
+  assert(typeof bookTodayPct === 'function', 'the book-percent helper is not exported');
+
+  // yesterday = value - today, so a 175 gain on a 15,400 book is 1.149…%.
+  const pct = bookTodayPct({ value: 15400, today: 175 });
+  assert(Math.abs(pct - 1.1494) < 0.001, `the book percent is wrong: ${pct}`);
+  assert(bookTodayPct({ value: 100, today: 100 }) === null, 'a book that started at zero has no percentage');
+  // A loss is a normal case: -50 on a book that was worth 150 is -33.3%.
+  assert(Math.abs(bookTodayPct({ value: 100, today: -50 }) - (-100 / 3)) < 0.001, 'a losing day is not a percentage');
+  // The base is only non-positive when the day supposedly moved more than the whole book.
+  assert(bookTodayPct({ value: 0, today: 5 }) === null, 'a non-positive base has no percentage');
+  assert(bookTodayPct({ value: 100, today: 'x' }) === null, 'a string move must not be divided');
+  assert(bookTodayPct(null) === null, 'a missing bucket is not a percentage');
+
+  // The comparison itself is plain subtraction in percentage points.
+  assert(relativePct(1.15, 0.84) === 1.15 - 0.84, 'the gap is not a difference of percentages');
+  assert(relativePct(null, 0.84) === null, 'a missing book move must stay missing');
+
+  const source = String(internals.WatchlistCard);
+  assert(source.includes("apiGet('/indices?symbols=%5EGSPC', signal)"), 'the benchmark is not fetched');
+  assert(source.includes('relativePct(bookTodayPct(bucket), spChangePct)'), 'the gap is not computed from the book and the index');
+  assert(source.includes("className: 'tm-portfolio__vs'"), 'the chip is not rendered');
+  assert(source.includes("t('vs S&P {gap}'"), 'the chip lost its label');
+  assert(ZH['vs S&P {gap}'] === '相对标普 {gap}', 'the label has no translation');
+  assert(ZH['How the day compares with the S&P 500'] === '今天的涨跌相对标普500 的超额', 'the tooltip has no translation');
+  return 'day versus the index';
+});
+
 console.log(`  ${passed}/${passed + failed} checks passed, ${failed} failed`);
 for (const line of failures) console.log(`  · ${line}`);
 report({ title: 'client', required: true, passed, failed, skipped: 0, skipReasons: [], failures, ok: failed === 0 });
