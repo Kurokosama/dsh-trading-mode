@@ -4971,6 +4971,18 @@ await check('search: a pasted link or an exchange prefix still finds the ticker'
   return 'pasted links read as tickers';
 });
 
+await check('cards: every head is the same height so bodies start on one line', () => {
+  const css = String(internals.CSS);
+  // A head that carries a 27px button is naturally 44 tall; a 40px minimum left
+  // the body of one card in a row starting four pixels above its neighbour.
+  assert(/\.tm-card__head \{[^}]*min-height: 44px/.test(css), 'the card head lost its 44px floor');
+  assert(!/\.tm-card__head \{[^}]*min-height: 40px/.test(css), 'a 40px floor brings back the four-pixel stagger');
+  assert(/\.tm-card__head \{[^}]*padding: 8px 14px/.test(css), 'the head lost its padding');
+  assert(/\.tm-card__head \{[^}]*box-sizing: border-box/.test(css), 'without border-box the floor counts the padding twice');
+  assert(/\.tm-card__head \{[^}]*border-bottom: 1px solid/.test(css), 'the head lost its rule');
+  return 'card heads aligned';
+});
+
 console.log(`  ${passed}/${passed + failed} checks passed, ${failed} failed`);
 for (const line of failures) console.log(`  · ${line}`);
 report({ title: 'client', required: true, passed, failed, skipped: 0, skipReasons: [], failures, ok: failed === 0 });
