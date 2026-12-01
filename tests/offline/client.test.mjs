@@ -5434,6 +5434,38 @@ await check('macro windows: the three-day strip is cut from the seven-day answer
   return 'one request, two windows';
 });
 
+await check('sector tiles: a lower-case or bare quote still finds its tile', () => {
+  const { sectorRows } = internals;
+  assert(typeof sectorRows === 'function', 'the tile matcher is not exported');
+  const tiles = [['XLK', '科技'], ['XLP', '必需消费'], ['XLE', '能源']];
+  // A lower-case symbol must not silently drop the sector.
+  const lower = sectorRows([{ symbol: 'xlk', data: { symbol: 'xlk', changePct: 1.2 }, meta: {} }], tiles);
+  assert(lower.length === 1 && lower[0].symbol === 'XLK', 'the envelope with a lower-case symbol was dropped');
+  assert(lower[0].quote.changePct === 1.2, 'the envelope was not unwrapped');
+  // A bare quote (no envelope) is accepted too.
+  const bare = sectorRows([{ symbol: 'XLE', changePct: -0.4 }], tiles);
+  assert(bare.length === 1 && bare[0].quote.changePct === -0.4, 'a bare quote was dropped');
+  // Order follows the day, not the tile list.
+  // `/quotes` answers envelopes that carry a meta block, which is what marks a
+  // body as wrapped — a `{symbol, data}` object without meta is a bare quote.
+  const sorted = sectorRows(
+    [
+      { symbol: 'XLK', data: { symbol: 'XLK', changePct: 0.3 }, meta: { source: 'yahoo' } },
+      { symbol: 'XLP', data: { symbol: 'XLP', changePct: -1.9 }, meta: { source: 'yahoo' } },
+      { symbol: 'XLE', data: { symbol: 'XLE', changePct: 2.4 }, meta: { source: 'yahoo' } },
+    ],
+    tiles,
+  );
+  assert(sorted.map((row) => row.symbol).join(',') === 'XLE,XLK,XLP', `wrong order: ${sorted.map((row) => row.symbol)}`);
+  // Missing, junk and non-tile quotes are ignored without throwing.
+  assert(sectorRows(null, tiles).length === 0, 'a missing answer must render nothing');
+  assert(sectorRows([null, {}, { symbol: 'ZZZ', data: { changePct: 1 }, meta: {} }, { symbol: 'XLK', data: { changePct: 'x' }, meta: {} }], tiles).length === 0, 'junk rows survived');
+  const source = String(internals.SectorHeatCard);
+  assert(source.includes('sectorRows(sectors.data, SECTOR_TILES)'), 'the card does not use the matcher');
+  assert(!source.includes('quote.data.changePct'), 'the card still reads the envelope one level down');
+  return 'tiles match case-insensitively';
+});
+
 console.log(`  ${passed}/${passed + failed} checks passed, ${failed} failed`);
 for (const line of failures) console.log(`  · ${line}`);
 report({ title: 'client', required: true, passed, failed, skipped: 0, skipReasons: [], failures, ok: failed === 0 });
