@@ -5147,6 +5147,31 @@ await check('totals: the line names the position that moved the book today', () 
   return 'top mover named';
 });
 
+await check('scrolling: a long page offers a way back and starts the next one at the top', () => {
+  const { topButtonVisible, TOP_BUTTON_AFTER, CSS: css, ZH } = internals;
+  assert(typeof topButtonVisible === 'function', 'the visibility helper is not exported');
+  assert(TOP_BUTTON_AFTER === 600, `the threshold moved: ${TOP_BUTTON_AFTER}`);
+  assert(topButtonVisible(0) === false, 'the chip must stay away at the top of the page');
+  assert(topButtonVisible(600) === false, 'the chip appears one pixel before the threshold');
+  assert(topButtonVisible(601) === true, 'the chip never appears');
+  assert(topButtonVisible(undefined) === false, 'a missing offset must not raise the chip');
+  assert(topButtonVisible('900') === false, 'a string offset must not raise the chip');
+
+  const source = String(internals.TradingApp);
+  assert(source.includes('ref: bodyRef'), 'the body is not reachable');
+  assert(source.includes('topButtonVisible(event.currentTarget.scrollTop)'), 'the scroll handler does not measure the body');
+  assert(source.includes("className: 'tm-top'"), 'the chip is not rendered');
+  assert(source.includes('node.scrollTo({ top: 0, behavior: \'smooth\' })'), 'the chip does not scroll smoothly back');
+  // Opening a symbol must not inherit the row's offset.
+  assert(/node\.scrollTop = 0[\s\S]{0,80}\}, \[ui\.view, ui\.symbol\]/.test(source), 'the view change no longer resets the scroll');
+
+  assert(/\.tm-top \{[^}]*position: absolute; right: 18px; bottom: 44px/.test(css), 'the chip lost its corner');
+  assert(/\.tm-page \{[^}]*position: relative/.test(css), 'the page is not the positioning box');
+  assert(ZH['Back to the top'] === '回到顶部', 'the tooltip has no translation');
+  assert(ZH['Top'] === '顶部', 'the label has no translation');
+  return 'back to top and scroll reset';
+});
+
 console.log(`  ${passed}/${passed + failed} checks passed, ${failed} failed`);
 for (const line of failures) console.log(`  · ${line}`);
 report({ title: 'client', required: true, passed, failed, skipped: 0, skipReasons: [], failures, ok: failed === 0 });

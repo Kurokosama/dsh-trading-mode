@@ -121,14 +121,18 @@ for (let i = 0; i < argv.length; i += 1) {
   else if (arg === '--lang') opts.langs.push(...String(argv[++i]).split(',').filter(Boolean))
   else if (arg === '--theme') opts.themes.push(...String(argv[++i]).split(',').filter(Boolean))
   else if (arg === '--probe') opts.probe = argv[++i]
-  else if (arg === '--open') opts.open = argv[++i]
+  else if (arg === '--open') {
+    const value = argv[++i]
+    if (/^(cost|sell|detail|realized|more|scroll)$/.test(String(value))) opts.open = value
+    else opts.help = true
+  }
   else if (arg === '--search') opts.search = argv[++i]
   else if (arg === '--keep-server') opts.keepServer = true
   else if (arg === '--serve-only') opts.serveOnly = true
   else if (arg === '--help' || arg === '-h') opts.help = true
   else {
     console.error(`qa-home: unknown argument ${arg}`)
-    console.error('usage: node scripts/qa-home.mjs [--width N] [--height N] [--lang zh|en] [--theme light|dark] [--probe CSS] [--open cost|sell|detail|realized|more] [--search TEXT] [--keep-server] [--serve-only]')
+    console.error('usage: node scripts/qa-home.mjs [--width N] [--height N] [--lang zh|en] [--theme light|dark] [--probe CSS] [--open cost|sell|detail|realized|more|scroll] [--search TEXT] [--keep-server] [--serve-only]')
     process.exit(2)
   }
 }
@@ -375,7 +379,11 @@ function homeHtml({ lang, theme, probe, open, search }) {
 <meta charset="utf-8">
 <title>TM-QA</title>
 <style>
-  html, body { margin: 0; padding: 0; background: var(--tmqa-bg, #f6f7f9); }
+  /* The host gives the panel a fixed box and the panel scrolls its own body;
+     without a full-height root the document scrolls instead and the panel's
+     own scroll behaviour can never be exercised. */
+  html, body { height: 100%; } html, body { margin: 0; padding: 0; background: var(--tmqa-bg, #f6f7f9); }
+  body > div { height: 100%; }
   #qa-metrics { font: 11px/1.4 ui-monospace, Menlo, monospace; white-space: pre-wrap; padding: 8px; }
 </style>
 <script src="/static/react.js"></script>
@@ -572,6 +580,49 @@ function homeHtml({ lang, theme, probe, open, search }) {
   // ?open=more presses the toolbar's 「更多」 chip, because the secondary
   // actions only exist behind it below 1100px — a popover that never opens in
   // the fixture is a popover nobody has looked at.
+  if (window.__QA__.open === 'scroll') {
+    // Two levels of timers at most: past roughly 900ms of virtual time a pending
+    // fetch freezes the clock, so a longer chain silently never finishes.
+    const state = { boxH: null, bodyH: null, start: 0, shownAfterScroll: false, chipText: null, clickedAt: null }
+    window.__QA_SCROLL__ = state
+    setTimeout(() => {
+      const body = document.querySelector('.tm-body')
+      if (!body) return
+      state.boxH = body.clientHeight
+      state.bodyH = body.scrollHeight
+      body.scrollTop = 900
+      body.dispatchEvent(new Event('scroll', { bubbles: true }))
+      state.start = body.scrollTop
+      setTimeout(() => {
+        const chip = document.querySelector('.tm-top')
+        state.shownAfterScroll = Boolean(chip)
+        if (!chip) return
+        state.chipText = chip.textContent
+        // Record what the click asks for instead of trusting a smooth animation
+        // to finish inside a frozen clock.
+        const calls = []
+        const patched = []
+        // Only one prototype is patched: HTMLElement.prototype.scrollTo inherits
+        // from Element.prototype, so patching both counts every call twice.
+        for (const target of [window.HTMLElement, window.Element]) {
+          const proto = target && target.prototype
+          if (patched.length) break
+          if (!proto || typeof proto.scrollTo !== 'function') continue
+          const original = proto.scrollTo
+          proto.scrollTo = function patchedScrollTo(...args) {
+            calls.push(args.length === 1 && args[0] && typeof args[0] === 'object' ? args[0] : args)
+            return original.apply(this, args)
+          }
+          patched.push({ proto, original })
+        }
+        chip.click()
+        for (const entry of patched) entry.proto.scrollTo = entry.original
+        state.scrollCalls = calls
+        state.clickedAt = body.scrollTop
+      }, 300)
+    }, 400)
+  }
+
   if (window.__QA__.open === 'more') {
     setTimeout(() => {
       const toggle = document.querySelector('.tm-more__toggle')
@@ -693,6 +744,7 @@ function homeHtml({ lang, theme, probe, open, search }) {
     // End-to-end sale, when the run asked for one.
     out.sale = window.__QA_SALE__ || null
     out.open = window.__QA__.open || null
+    out.scroll = window.__QA_SCROLL__ || null
     out.search = window.__QA__.search || null
     out.click = window.__QA_CLICK__ || null
 
