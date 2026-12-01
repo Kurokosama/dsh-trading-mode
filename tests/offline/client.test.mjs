@@ -1494,7 +1494,10 @@ await check('detail page: a macro print inside two days is flagged before the re
   // is `eventPassedOf` doing its job). A fixture at 08:30 therefore stops being
   // a warning every morning, so the "today" row asks for a clock the ET day
   // cannot have passed yet.
-  const today = note([{ kind: 'cpi', date: etDay(0), time: '23:59', days: 0 }], en)
+  // The clock is pinned to the morning: with the real clock this check is
+  // whatever the hour happens to be, and a 14:00 fixture stops warning after lunch.
+  const morning = internals.etToDate(etDay(0), '06:00')
+  const today = note([{ kind: 'cpi', date: etDay(0), time: '23:59', days: 0 }], en, morning)
   assert(today && today.when === 'today', 'a release today is called today')
   assert(today.title === 'US CPI', 'the label comes from the shared macro table')
   assert(today.detail === 'ET 23:59', 'the release time travels with it')
@@ -1519,7 +1522,7 @@ await check('detail page: a macro print inside two days is flagged before the re
   assert(note({ today: '2026-11-10', count: 0, events: [] }, en) === null, 'an empty envelope still says nothing')
   assert(note({ today: '2026-11-10' }, en) === null, 'an envelope with no events list does not throw')
 
-  const cn = note([{ kind: 'fomc', date: etDay(0), time: '14:00', days: 0 }], zh)
+  const cn = note([{ kind: 'fomc', date: etDay(0), time: '14:00', days: 0 }], zh, morning)
   assert(cn.when === '今天' && cn.detail === 'ET 14:00', 'the Chinese note keeps the time code')
   assert(cn.impact.includes('整盘会一起重新定价'), 'and its own impact sentence')
   assert(zh('Macro day') === '宏观日', 'the label localises')
@@ -5224,6 +5227,23 @@ await check('dividends: the ex-dividend day can be put on a calendar', () => {
   assert(String(internals.CSS).includes('.tm-earn__ics {'), 'the button has no layout');
   assert(ZH['Add to calendar'] === '加入日历', 'the button has no translation');
   return 'ex-dividend on the calendar';
+});
+
+await check('fund cards: every style prop is a mapping, so a fund page cannot crash React', async () => {
+  // React refuses `style: 'width:40%'` outright and the crash boundary replaces
+  // the whole panel, which is what a fund page did until this check existed.
+  const { readFile } = require('node:fs/promises');
+  const source = await readFile(new URL('../../lib/client.js', import.meta.url), 'utf8');
+  const offenders = source.match(/style:\s*`/g) || [];
+  assert(offenders.length === 0, `${offenders.length} style prop(s) still receive a template string`);
+
+  assert(source.includes("h('span', { className: 'tm-hold__fill', style: { width: bar } })"), 'the holding bar stopped passing a width mapping');
+  assert(/tm-sector__fill', style: \{ width: `\$\{Math\.max\(1\.5, Math\.min\(100, isNum\(item\.weight\) \? item\.weight : 0\)\)\}%` \}/.test(source), 'the sector bar does not clamp a numeric weight into a width mapping');
+
+  // Shapes that are still allowed: an object literal, a variable holding an object,
+  // and a computed spread. Only the string form is fatal.
+  assert(/style: \{ [a-zA-Z-]+:/.test(source), 'no inline style mapping survived at all');
+  return 'style props are mappings';
 });
 
 console.log(`  ${passed}/${passed + failed} checks passed, ${failed} failed`);

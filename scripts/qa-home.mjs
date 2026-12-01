@@ -108,6 +108,7 @@ const opts = {
   langs: [],
   themes: [],
   probe: '',
+  symbol: '',
   open: '',
   broken: false,
   search: '',
@@ -122,6 +123,7 @@ for (let i = 0; i < argv.length; i += 1) {
   else if (arg === '--lang') opts.langs.push(...String(argv[++i]).split(',').filter(Boolean))
   else if (arg === '--theme') opts.themes.push(...String(argv[++i]).split(',').filter(Boolean))
   else if (arg === '--probe') opts.probe = argv[++i]
+  else if (arg === '--symbol') opts.symbol = String(argv[++i] || '').trim().toUpperCase()
   else if (arg === '--open') {
     const value = argv[++i]
     if (/^(cost|sell|detail|realized|more|scroll)$/.test(String(value))) opts.open = value
@@ -134,7 +136,7 @@ for (let i = 0; i < argv.length; i += 1) {
   else if (arg === '--help' || arg === '-h') opts.help = true
   else {
     console.error(`qa-home: unknown argument ${arg}`)
-    console.error('usage: node scripts/qa-home.mjs [--broken] [--width N] [--height N] [--lang zh|en] [--theme light|dark] [--probe CSS] [--open cost|sell|detail|realized|more|scroll] [--search TEXT] [--keep-server] [--serve-only]')
+    console.error('usage: node scripts/qa-home.mjs [--broken] [--width N] [--height N] [--lang zh|en] [--theme light|dark] [--probe CSS] [--open cost|sell|detail|realized|more|scroll] [--search TEXT] [--symbol TICKER] [--keep-server] [--serve-only]')
     process.exit(2)
   }
 }
@@ -406,7 +408,7 @@ function startServer({ api, lang, probe }) {
     // page mounts, so one server answers every width/theme combination.
     if (url.pathname === '/' || url.pathname === '/index.html') {
       const theme = url.searchParams.get('theme') === 'dark' ? 'dark' : 'light'
-      const body = homeHtml({ lang, theme, probe: url.searchParams.get('probe') ?? probe, open: url.searchParams.get('open') ?? '', search: url.searchParams.get('search') ?? '' })
+      const body = homeHtml({ lang, theme, probe: url.searchParams.get('probe') ?? probe, open: url.searchParams.get('open') ?? '', search: url.searchParams.get('search') ?? '', symbol: url.searchParams.get('symbol') ?? '' })
       res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' })
       res.end(body)
       return
@@ -441,8 +443,8 @@ const REALIZED = [
   { shares: 1, price: 120, avg: 150, pnl: -30, at: Date.now() - 20 * 86_400_000, key: 'US:UBER', symbol: 'UBER', market: 'US', currency: 'USD' },
 ]
 
-function homeHtml({ lang, theme, probe, open, search }) {
-  const config = { lang, theme, open: open || '', search: search || '', probe: probe ? probe.split(',').map((s) => s.trim()).filter(Boolean) : [] }
+function homeHtml({ lang, theme, probe, open, search, symbol }) {
+  const config = { lang, theme, open: open || '', search: search || '', symbol: symbol || '', probe: probe ? probe.split(',').map((s) => s.trim()).filter(Boolean) : [] }
   return `<!doctype html>
 <html lang="${lang}">
 <head>
@@ -713,7 +715,20 @@ function homeHtml({ lang, theme, probe, open, search }) {
         window.__QA_ERROR__ = window.__QA_ERROR__ || 'no watchlist row to open'
         return
       }
-      rows[0].click()
+      const wanted = String(window.__QA__.symbol || '').toUpperCase()
+      let target = rows[0]
+      if (wanted) {
+        for (const row of rows) {
+          const mark = row.querySelector('.tm-row__sym')
+          if (mark && mark.textContent.trim().toUpperCase() === wanted) {
+            target = row
+            break
+          }
+        }
+      }
+      window.__QA_CLICK__.wanted = wanted || null
+      window.__QA_CLICK__.opened = (target.querySelector('.tm-row__sym') || {}).textContent || null
+      target.click()
       setTimeout(() => {
         const body = document.querySelector('.tm-body')
         window.__QA_CLICK__.detailAfter = document.querySelectorAll('.tm-detail').length
@@ -1070,7 +1085,7 @@ async function main() {
         const built = await buildApi(dataDir, lang, `qa-${lang}-${theme}-${width}`)
         const server = await startServer({ api: built.api, lang, probe })
         const port = server.address().port
-        const url = `http://127.0.0.1:${port}/?theme=${theme}&probe=${encodeURIComponent(probe)}${opts.open ? `&open=${encodeURIComponent(opts.open)}` : ''}${opts.search ? `&search=${encodeURIComponent(opts.search)}` : ''}`
+        const url = `http://127.0.0.1:${port}/?theme=${theme}&probe=${encodeURIComponent(probe)}${opts.open ? `&open=${encodeURIComponent(opts.open)}` : ''}${opts.search ? `&search=${encodeURIComponent(opts.search)}` : ''}${opts.symbol ? `&symbol=${encodeURIComponent(opts.symbol)}` : ''}`
         try {
           const dump = await runChrome({ chrome, url, width, height, outPng: null, dumpDom: true, lang })
           const metrics = parseMetrics(dump.dom)
