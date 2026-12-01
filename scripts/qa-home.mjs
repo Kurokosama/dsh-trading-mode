@@ -23,6 +23,7 @@
  *   node scripts/qa-home.mjs --width 1440 --lang zh --theme light
  *   node scripts/qa-home.mjs --probe '.tm-vs,.tm-card--overview .tm-chips'
  *   node scripts/qa-home.mjs --keep-server                # print the URL, wait for a key
+ *   node scripts/qa-home.mjs --open detail                # the row's detail page, not the home view
  *
  * Chrome is located from $QA_CHROME, else the standard macOS path.
  */
@@ -111,7 +112,7 @@ for (let i = 0; i < argv.length; i += 1) {
   else if (arg === '--help' || arg === '-h') opts.help = true
   else {
     console.error(`qa-home: unknown argument ${arg}`)
-    console.error('usage: node scripts/qa-home.mjs [--width N] [--height N] [--lang zh|en] [--theme light|dark] [--probe CSS] [--open cost] [--keep-server] [--serve-only]')
+    console.error('usage: node scripts/qa-home.mjs [--width N] [--height N] [--lang zh|en] [--theme light|dark] [--probe CSS] [--open cost|sell|detail] [--keep-server] [--serve-only]')
     process.exit(2)
   }
 }
@@ -266,7 +267,7 @@ function normalizeAnalysisLike() {
   }
 }
 
-async function buildApi(dataDir, lang) {
+async function buildApi(dataDir, lang, userId = USER_ID) {
   const cachePersist = new FileCachePersist({ filePath: path.join(dataDir, 'market-cache.json'), logger })
   const universe = new StockUniverse({ logger, filePath: path.join(dataDir, 'universe.json') })
   await universe.init()
@@ -282,7 +283,7 @@ async function buildApi(dataDir, lang) {
       async set() {},
       info: () => ({ backend: 'fixture' }),
     },
-    identity: () => ({ id: USER_ID, source: 'fixture', persistent: true }),
+    identity: () => ({ id: userId, source: 'fixture', persistent: true }),
     version: 'qa',
     logger,
     /** No host fence here; the loopback debugging exception is what this is for. */
@@ -516,6 +517,30 @@ function homeHtml({ lang, theme, probe, open }) {
     }, 400)
   }
 
+  // ?open=detail walks the page the way a reader does: one press on the row's
+  // identity block, then whatever the detail view fetches for itself. The
+  // measurement pass then reads the detail page's own cards, which is the only
+  // way the second screen gets the same scrutiny the home page has had.
+  if (window.__QA__.open === 'detail') {
+    setTimeout(() => {
+      // The head row carries the same identity block; it is chrome, not a row.
+      const rows = document.querySelectorAll('.tm-row:not(.tm-row--head) .tm-row__main')
+      window.__QA_CLICK__ = { rows: rows.length, at: Math.round(performance.now()) }
+      if (!rows.length) {
+        window.__QA_ERROR__ = window.__QA_ERROR__ || 'no watchlist row to open'
+        return
+      }
+      rows[0].click()
+      setTimeout(() => {
+        const body = document.querySelector('.tm-body')
+        window.__QA_CLICK__.detailAfter = document.querySelectorAll('.tm-detail').length
+        window.__QA_CLICK__.bodyAfter = body && body.firstElementChild ? body.firstElementChild.className : null
+        window.__QA_CLICK__.crash = document.querySelectorAll('.tm-crash').length
+        window.__QA_CLICK__.tab = document.querySelector('.tm-tab--active') ? document.querySelector('.tm-tab--active').textContent : null
+      }, 400)
+    }, 400)
+  }
+
   // ---------------------------------------------------------------- measurements
   // Reported through a virtual timer so a fixed wall clock (and a fixed
   // --virtual-time-budget) always measures the same settled page.
@@ -605,6 +630,8 @@ function homeHtml({ lang, theme, probe, open }) {
 
     // End-to-end sale, when the run asked for one.
     out.sale = window.__QA_SALE__ || null
+    out.open = window.__QA__.open || null
+    out.click = window.__QA_CLICK__ || null
 
     // Named probes, asked for from the command line.
     out.probe = []
@@ -827,65 +854,72 @@ async function main() {
 
   const probe = opts.probe || '.tm-vs, .tm-card--overview > .tm-chips, .tm-card--overview .tm-index, .tm-jump a, .tm-row__name, .tm-dca__row, .tm-dca__state, .tm-portfolio__realized, .tm-row__sell, .tm-row__sell-sum'
 
-  // One API + server per language: the settings store answers in that language.
-  const servers = new Map()
-  for (const lang of langs) {
-    const built = await buildApi(dataDir, lang)
-    const server = await startServer({ api: built.api, lang, probe })
-    servers.set(lang, { server, built })
-  }
   if (opts.serveOnly) {
-    console.log(`fixture data dir: ${dataDir}`)
-    for (const [lang, { server }] of servers) {
+    for (const lang of langs) {
+      const built = await buildApi(dataDir, lang, `qa-${lang}-serve`)
+      const server = await startServer({ api: built.api, lang, probe })
       const port = server.address().port
-      for (const theme of themes) {
-        console.log(`${lang}/${theme}: http://127.0.0.1:${port}/?theme=${theme}`)
-      }
+      for (const theme of themes) console.log(`${lang}/${theme}: http://127.0.0.1:${port}/?theme=${theme}`)
       console.log(`  api http://127.0.0.1:${port}/api/trading/bootstrap`)
     }
+    console.log(`fixture data dir: ${dataDir}`)
     console.log('press Ctrl+C to stop')
     await new Promise(() => {})
   }
 
   let failures = 0
   for (const lang of langs) {
-    const { server } = servers.get(lang)
-    const port = server.address().port
     for (const width of widths) {
       const height = opts.height || Math.min(2000, Math.max(1200, Math.round(width * 1.05)))
       for (const theme of themes) {
         const tag = `home-${width}-${lang}-${theme}`
         const png = path.join(OUT, `${tag}.png`)
+        // A fresh API per variant, each with its own user id: the plugin's inbound
+        // limiter counts per user inside a 60s window, and sixteen variants in one
+        // minute would otherwise trip it and quietly measure the 429 page.
+        const built = await buildApi(dataDir, lang, `qa-${lang}-${theme}-${width}`)
+        const server = await startServer({ api: built.api, lang, probe })
+        const port = server.address().port
         const url = `http://127.0.0.1:${port}/?theme=${theme}&probe=${encodeURIComponent(probe)}${opts.open ? `&open=${encodeURIComponent(opts.open)}` : ''}`
-        const dump = await runChrome({ chrome, url, width, height, outPng: null, dumpDom: true, lang })
-        const metrics = parseMetrics(dump.dom)
-        if (!dump.ok || !metrics) {
-          fs.writeFileSync(path.join(OUT, `${tag}-dom.html`), dump.dom || '')
-          console.log(`${tag}: ${dump.ok ? `no metrics in the dumped DOM (${(dump.dom || '').length}B)` : `CHROME FAILED — ${dump.error}`} — saved ${tag}-dom.html`)
-          failures += 1
-          continue
+        try {
+          const dump = await runChrome({ chrome, url, width, height, outPng: null, dumpDom: true, lang })
+          const metrics = parseMetrics(dump.dom)
+          if (!dump.ok || !metrics) {
+            fs.writeFileSync(path.join(OUT, `${tag}-dom.html`), dump.dom || '')
+            console.log(`${tag}: ${dump.ok ? `no metrics in the dumped DOM (${(dump.dom || '').length}B)` : `CHROME FAILED — ${dump.error}`} — saved ${tag}-dom.html`)
+            failures += 1
+            continue
+          }
+          const refused = (metrics.net || []).filter((rec) => rec.status && rec.status !== 200)
+          if (refused.length) {
+            const list = refused.slice(0, 5).map((rec) => `${rec.url.replace(/^\/api\/trading/, '')} ${rec.status}`).join(', ')
+            console.log(`${tag}: ${refused.length} request(s) refused — ${list}  (the fixture is not measuring the product)`)
+            failures += 1
+            continue
+          }
+          const shot = await runChrome({ chrome, url, width, height, outPng: png, dumpDom: false, lang })
+          if (!shot.ok) console.log(`${tag}: screenshot failed — ${shot.error}`)
+          fs.writeFileSync(path.join(OUT, `metrics-${width}-${lang}-${theme}.json`), JSON.stringify(metrics, null, 2))
+          const pngSize = fs.existsSync(png) ? fs.statSync(png).size : 0
+          const rendered = (metrics.cards || []).length
+          console.log(`${tag}: cards ${rendered} sections ${(metrics.sections || []).length} gaps ${(metrics.gaps || []).length} clipped ${(metrics.clipped || []).length}${metrics.error ? '  \u26a0 ' + metrics.error : ''}  png ${pngSize}B`)
+          console.log(formatTable(metrics))
+          if (metrics.error || !rendered) failures += 1
+        } finally {
+          await new Promise((resolve) => server.close(resolve))
+          built.api.dispose()
         }
-        const shot = await runChrome({ chrome, url, width, height, outPng: png, dumpDom: false, lang })
-        if (!shot.ok) console.log(`${tag}: screenshot failed — ${shot.error}`)
-        fs.writeFileSync(path.join(OUT, `metrics-${width}-${lang}-${theme}.json`), JSON.stringify(metrics, null, 2))
-        const pngSize = fs.existsSync(png) ? fs.statSync(png).size : 0
-        const rendered = (metrics.cards || []).length
-        console.log(`${tag}: cards ${rendered} sections ${(metrics.sections || []).length} gaps ${(metrics.gaps || []).length} clipped ${(metrics.clipped || []).length}${metrics.error ? '  ⚠ ' + metrics.error : ''}  png ${pngSize}B`)
-        console.log(formatTable(metrics))
-        if (metrics.error || !rendered) failures += 1
       }
     }
   }
 
   if (opts.keepServer) {
-    for (const [lang, { server }] of servers) {
+    for (const lang of langs) {
+      const built = await buildApi(dataDir, lang, `qa-${lang}-keep`)
+      const server = await startServer({ api: built.api, lang, probe })
       console.log(`serving the ${lang} fixture on http://127.0.0.1:${server.address().port}/ — press Ctrl+C to stop`)
     }
     await new Promise(() => {})
-  }
-  for (const { server, built } of servers.values()) {
-    server.close()
-    built.api.dispose()
   }
   if (upstream.size) {
     const rows = [...upstream.entries()].sort((a, b) => b[1] - a[1]).slice(0, 15)
