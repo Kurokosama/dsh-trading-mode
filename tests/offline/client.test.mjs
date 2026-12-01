@@ -1420,13 +1420,14 @@ await check('watchlist: a held row says how much of the book it is', async () =>
   assert(zh('{pct} of your {currency} positions', { pct: '25.0%', currency: 'USD' }) === 'USD 仓位里占 25.0%', 'the tooltip localises')
   const row = String(internals.WatchRow)
   assert(row.includes('tm-row__weight'), 'the row carries the weight')
-  assert(row.includes("style: { '--tm-weight-share'"), 'the share is handed to the meter as a fill on its track')
+  assert(row.includes("className: 'tm-row__weight__bar'"), 'the share is drawn on its own bar inside the meter')
+  assert(row.includes("style: { '--tm-weight-share'"), 'the share is handed to the bar as a fill on its track')
   assert(/\.tm-row__weight \{[^}]*position: absolute/.test(internals.CSS), 'it sits under the name instead of eating the column')
-  assert(/\.tm-row__weight \{[^}]*width: 64px/.test(internals.CSS), 'the track has a fixed length, so a length means the same thing on every row and every screen')
-  assert(/\.tm-row__weight::after \{[^}]*var\(--tm-weight-share/.test(internals.CSS), 'and the fill is drawn on that track, never past it')
+  assert(/\.tm-row__weight__bar \{[^}]*width: 56px/.test(internals.CSS), 'the track has a fixed length, so a length means the same thing on every row and every screen')
+  assert(/\.tm-row__weight__bar::after \{[^}]*var\(--tm-weight-share/.test(internals.CSS), 'and the fill is drawn on that track, never past it')
   assert(row.includes('POSITION_FOCUS_PCT'), 'and marks the heavy ones with the same threshold the notes use')
   assert(String(internals.WatchlistCard).includes('positionWeight('), 'the card feeds it from the book totals')
-  assert(/\.tm-row__weight--heavy::after \{[^}]*--tm-warn/.test(internals.CSS), 'a heavy position turns the fill amber, not another grey pill')
+  assert(/\.tm-row__weight--heavy \.tm-row__weight__bar::after \{[^}]*--tm-warn/.test(internals.CSS), 'a heavy position turns the fill amber, not another grey pill')
 })
 
 await check('events: an earnings date on a name you hold is priced, not just dated', async () => {
@@ -4834,6 +4835,37 @@ await check('news: a feed that answers nothing says so instead of dropping the c
   assert(source.includes('setNewsTry((value) => value + 1)'), 'the retry button does not refetch');
   assert(source.includes('news.error || Array.isArray(newsPayload)'), 'the card still disappears when the feed is empty');
   return 'empty feed explained';
+});
+
+await check('watchlist rows: the position meter shows its track and its percentage', () => {
+  const { weightLabel } = internals;
+  assert(typeof weightLabel === 'function', 'the weight label helper is not exported');
+
+  // A share of the book is not a change: no plus sign, one decimal.
+  assert(weightLabel(17.45) === '17.5%', `17.45 did not print as 17.5%: ${weightLabel(17.45)}`);
+  assert(weightLabel(20.97) === '21.0%', `20.97 did not print as 21.0%: ${weightLabel(20.97)}`);
+  assert(weightLabel(0) === '0.0%', `zero did not print as 0.0%: ${weightLabel(0)}`);
+  assert(weightLabel(null) === '—', 'a missing weight must print a dash');
+  assert(!weightLabel(17.45).includes('+'), 'a weight must not carry a sign');
+
+  const source = String(internals.WatchRow);
+  assert(source.includes("className: 'tm-row__weight__bar'"), 'the meter lost its bar element');
+  assert(source.includes("className: 'tm-row__weight__pct'"), 'the meter lost its printed percentage');
+  assert(source.includes('weightLabel(weight.pct)'), 'the meter prints something other than the weight label');
+  assert(/title: t\('\{pct\} of your \{currency\} positions', \{ pct: weightLabel\(weight\.pct\)/.test(source), 'the tooltip stopped using the weight label');
+  assert(!/style: \{ '--tm-weight-share'[^}]*\},\s*title: t\('\{pct\}/.test(source), 'the share variable is still set on the wrapper instead of the bar');
+
+  const css = String(internals.CSS);
+  assert(/\.tm-row__weight__bar \{[^}]*width: 56px; height: 3px/.test(css), 'the bar lost its size');
+  assert(/\.tm-row__weight__bar \{[^}]*\) 22%, transparent\)/.test(css), 'the track is too faint to see in light mode');
+  assert(/\.tm-row__weight__bar::after \{[^}]*width: var\(--tm-weight-share/.test(css), 'the fill stopped reading the share variable');
+  assert(/\.tm-row__weight--heavy \.tm-row__weight__bar::after \{[^}]*var\(--tm-warn/.test(css), 'the heavy tone was lost');
+  assert(!/\.tm-row__weight \{[^}]*width: 64px; max-width: 100%; height: 2px/.test(css), 'the old two-pixel meter is still in the sheet');
+  assert(/\.tm-row__weight \{[^}]*position: absolute; left: 0; bottom: -5px/.test(css), 'the meter no longer hangs under the ticker');
+
+  // The label is the only reason the extra width is legible at all.
+  assert(/\.tm-row__weight \{[^}]*font-size: 9\.5px/.test(css), 'the printed percentage lost its size');
+  return 'position meter legible';
 });
 
 console.log(`  ${passed}/${passed + failed} checks passed, ${failed} failed`);
