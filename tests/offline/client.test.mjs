@@ -3564,6 +3564,35 @@ await check('index detail: an index with no fund says why nothing trades', () =>
   assert(source.includes("h('p', { className: 'tm-indexnote' }"), 'the note renders as a paragraph');
 });
 
+// The tile's numbers are a fixed stack, not a wrapping sentence. As one text
+// node the change and the percentage fitted on one line inside a stretched
+// last-row tile and stacked inside a 178px one, so the same card carried two
+// number layouts and its two rows came out 124px and 109px tall.
+await check('index tiles: the amount sits over the percentage at every width', () => {
+  const { CSS: css, IndexCell } = internals;
+  const quote = { price: 7379.55, change: 34.82, changePct: 0.47, timestamp: '2026-12-01T09:03:08-06:00' };
+  const html = renderToString(
+    h(IndexCell, { item: { symbol: '^GSPC', name: 'S&P 500', quote }, market: 'US', onOpen() {} }),
+  );
+  assert(/tm-index__chg/.test(html), 'the tile prints the day change');
+  assert(/tm-index__amount/.test(html) && /tm-index__pct/.test(html), 'amount and percentage are their own nodes');
+  assert(!/\+34\.82[^<]*0\.47%/.test(html), 'the amount and the percentage must not share one text node');
+  const bare = renderToString(
+    h(IndexCell, { item: { symbol: '^ZZZ', name: 'Z', quote: { price: 1 } }, market: 'US', onOpen() {} }),
+  );
+  assert(!/tm-index__pct/.test(bare), 'a tile with no percentage prints one dash, not two');
+  assert(
+    /\.tm-index__chg \{[^}]*flex-direction: column/.test(css),
+    'the two numbers stack in every tile, wide or narrow',
+  );
+  assert(/\.tm-index__amount \{[^}]*white-space: nowrap/.test(css), 'the amount never wraps');
+  assert(/\.tm-index__pct \{[^}]*white-space: nowrap/.test(css), 'the percentage never wraps');
+  assert(
+    /grid-template-areas: 'name name' 'value chg' 'symbol when'/.test(css),
+    `the clock keeps the symbol row, got ${(css.match(/grid-template-areas: 'name name'[^;]*/) || [''])[0]}`,
+  );
+});
+
 await check('chart: a weekly bar is one click away where it is legible', () => {
   const css = internals.CSS;
   const zhT = internals.makeT('zh');
