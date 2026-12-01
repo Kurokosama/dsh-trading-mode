@@ -115,6 +115,7 @@ const opts = {
   keepServer: false,
   serveOnly: false,
   audit: false,
+  earnings: null,
   help: false,
 }
 for (let i = 0; i < argv.length; i += 1) {
@@ -134,11 +135,19 @@ for (let i = 0; i < argv.length; i += 1) {
   else if (arg === '--broken') opts.broken = true
   else if (arg === '--keep-server') opts.keepServer = true
   else if (arg === '--audit') opts.audit = true
+  else if (arg === '--earnings') {
+    const parts = String(argv[++i] || '').split(':')
+    if (parts[0] && parts[1]) {
+      opts.earnings = { symbol: parts[0].toUpperCase(), date: parts[1], session: parts[2] || 'after-hours' }
+    } else {
+      opts.help = true
+    }
+  }
   else if (arg === '--serve-only') opts.serveOnly = true
   else if (arg === '--help' || arg === '-h') opts.help = true
   else {
     console.error(`qa-home: unknown argument ${arg}`)
-    console.error('usage: node scripts/qa-home.mjs [--broken] [--width N] [--height N] [--lang zh|en] [--theme light|dark] [--probe CSS] [--open cost|sell|detail|realized|more|scroll] [--search TEXT] [--symbol TICKER] [--audit] [--keep-server] [--serve-only]')
+    console.error('usage: node scripts/qa-home.mjs [--broken] [--width N] [--height N] [--lang zh|en] [--theme light|dark] [--probe CSS] [--open cost|sell|detail|realized|more|scroll] [--search TEXT] [--symbol TICKER] [--audit] [--earnings SYM:YYYY-MM-DD:session] [--keep-server] [--serve-only]')
     process.exit(2)
   }
 }
@@ -389,7 +398,7 @@ async function buildApi(dataDir, lang, userId = USER_ID) {
 
 // ------------------------------------------------------------------------ server
 
-function startServer({ api, lang, probe }) {
+function startServer({ api, lang, probe, earnings }) {
   const reactPath = path.join(ROOT, 'node_modules/react/umd/react.production.min.js')
   const reactDomPath = path.join(ROOT, 'node_modules/react-dom/umd/react-dom.production.min.js')
   const assets = {
@@ -399,6 +408,21 @@ function startServer({ api, lang, probe }) {
   }
   const server = http.createServer((req, res) => {
     const url = new URL(req.url || '/', 'http://127.0.0.1')
+    // The live calendar answers nothing most afternoons, so a synthetic report day
+    // is the only way to measure the earnings strip end to end.
+    if (earnings && url.pathname === '/api/trading/earnings') {
+      const today = new Date().toISOString().slice(0, 10)
+      const value = {
+        from: today,
+        to: earnings.date,
+        today,
+        dates: [earnings.date],
+        events: [{ symbol: earnings.symbol, name: earnings.symbol, date: earnings.date, session: earnings.session, epsForecast: 2.71, analysts: 31 }],
+      }
+      res.writeHead(200, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' })
+      res.end(JSON.stringify({ ok: true, value }))
+      return
+    }
     if (url.pathname.startsWith('/api/trading')) {
       api.handle(req, res).catch((err) => {
         res.writeHead(500, { 'content-type': 'application/json' })
@@ -1073,7 +1097,7 @@ async function main() {
   if (opts.serveOnly) {
     for (const lang of langs) {
       const built = await buildApi(dataDir, lang, `qa-${lang}-serve`)
-      const server = await startServer({ api: built.api, lang, probe })
+      const server = await startServer({ api: built.api, lang, probe, earnings: opts.earnings })
       const port = server.address().port
       for (const theme of themes) console.log(`${lang}/${theme}: http://127.0.0.1:${port}/?theme=${theme}`)
       console.log(`  api http://127.0.0.1:${port}/api/trading/bootstrap`)
@@ -1097,7 +1121,7 @@ async function main() {
     const width = widths[0] || 1440
     const height = opts.height || 2400
     const built = await buildApi(dataDir, lang, `qa-audit-${lang}`)
-    const server = await startServer({ api: built.api, lang, probe })
+    const server = await startServer({ api: built.api, lang, probe, earnings: opts.earnings })
     const port = server.address().port
     let bad = 0
     console.log('symbol  cards  clipped  crash  refused  verdict')
@@ -1138,7 +1162,7 @@ async function main() {
         // limiter counts per user inside a 60s window, and sixteen variants in one
         // minute would otherwise trip it and quietly measure the 429 page.
         const built = await buildApi(dataDir, lang, `qa-${lang}-${theme}-${width}`)
-        const server = await startServer({ api: built.api, lang, probe })
+        const server = await startServer({ api: built.api, lang, probe, earnings: opts.earnings })
         const port = server.address().port
         const url = `http://127.0.0.1:${port}/?theme=${theme}&probe=${encodeURIComponent(probe)}${opts.open ? `&open=${encodeURIComponent(opts.open)}` : ''}${opts.search ? `&search=${encodeURIComponent(opts.search)}` : ''}${opts.symbol ? `&symbol=${encodeURIComponent(opts.symbol)}` : ''}`
         try {
@@ -1176,7 +1200,7 @@ async function main() {
   if (opts.keepServer) {
     for (const lang of langs) {
       const built = await buildApi(dataDir, lang, `qa-${lang}-keep`)
-      const server = await startServer({ api: built.api, lang, probe })
+      const server = await startServer({ api: built.api, lang, probe, earnings: opts.earnings })
       console.log(`serving the ${lang} fixture on http://127.0.0.1:${server.address().port}/ — press Ctrl+C to stop`)
     }
     await new Promise(() => {})

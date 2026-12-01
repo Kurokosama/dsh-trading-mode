@@ -5246,6 +5246,43 @@ await check('fund cards: every style prop is a mapping, so a fund page cannot cr
   return 'style props are mappings';
 });
 
+await check('earnings: the report day can be put on a calendar as an all-day event', () => {
+  const { earningsIcs, makeT, ZH } = internals;
+  const zh = makeT('zh');
+  assert(typeof earningsIcs === 'function', 'the earnings calendar builder is not exported');
+  assert(typeof internals.eventsIcs === 'function', 'the shared ICS writer disappeared');
+
+  const windowData = {
+    today: '2026-12-01',
+    events: [{ symbol: 'AAPL', session: 'after-hours', date: '2026-12-17', epsForecast: 2.71, analysts: 31 }],
+  };
+  const built = earningsIcs(windowData, 'aapl', zh);
+  assert(built && built.name === 'earnings-AAPL-2026-12-17.ics', `the file is not named for the day: ${built && built.name}`);
+  assert(built.text.includes('DTSTART;VALUE=DATE:20261217'), 'the entry is not the earnings day');
+  assert(!/DTSTART:\d{8}T/.test(built.text), 'an earnings day has no clock time, so it must stay an all-day event');
+  assert(built.text.includes('UID:tm-2026-12-17-earnings-0@dsh-trading-mode'), 'the UID does not name the day and the kind');
+  assert(built.text.includes('SUMMARY:AAPL 下次财报 2026-12-17'), `the summary lost its wording: ${built.text.split('\r\n').find((line) => line.startsWith('SUMMARY'))}`);
+  assert(built.text.includes('DESCRIPTION:预期 EPS $2.71'), 'the estimate is missing from the body');
+
+  // A session is named, never turned into an invented hour; feeds spell it several ways.
+  const preMarket = earningsIcs({ today: '2026-12-01', events: [{ symbol: 'MSFT', session: 'pre-market', date: '2026-12-18' }] }, 'MSFT', zh);
+  assert(preMarket.text.includes('(盘前)'), `a pre-market report was not named: ${preMarket.text.split('\r\n').find((line) => line.startsWith('SUMMARY'))}`);
+  assert(!/DTSTART:\d{8}T/.test(preMarket.text), 'a session became a clock time');
+  const post = earningsIcs({ today: '2026-12-01', events: [{ symbol: 'NVDA', session: 'after-hours', date: '2026-12-19' }] }, 'NVDA', zh);
+  assert(post.text.includes('(盘后)'), 'an after-hours report fell back to "not announced"');
+  const unknown = earningsIcs({ today: '2026-12-01', events: [{ symbol: 'VTI', session: 'unknown', date: '2026-12-21' }] }, 'VTI', zh);
+  assert(unknown.text.includes('(时间未定)'), 'an unannounced session must say so');
+
+  assert(earningsIcs({ today: '2026-12-01', events: [] }, 'AAPL', zh) === null, 'a window with no event must build nothing');
+  assert(earningsIcs(null, 'AAPL', zh) === null, 'a missing window must build nothing');
+
+  const stamp = String(internals.nextEarnings);
+  assert(stamp.includes("className: 'tm-earn__ics'"), 'the strip lost its calendar button');
+  assert(stamp.includes('earningsIcs(windowData, symbol, tr)'), 'the button builds something else');
+  assert(ZH['Write the earnings day into your calendar as an all-day event'] === '把财报日写进日历（全天事件）', 'the tooltip has no translation');
+  return 'earnings day on a calendar';
+});
+
 console.log(`  ${passed}/${passed + failed} checks passed, ${failed} failed`);
 for (const line of failures) console.log(`  · ${line}`);
 report({ title: 'client', required: true, passed, failed, skipped: 0, skipReasons: [], failures, ok: failed === 0 });
