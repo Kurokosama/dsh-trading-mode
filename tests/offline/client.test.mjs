@@ -5406,6 +5406,34 @@ await check('recurring buys: one press records one owed month, not the whole bac
   return 'one press, one month';
 });
 
+await check('macro windows: the three-day strip is cut from the seven-day answer', () => {
+  const { macroWindow } = internals;
+  assert(typeof macroWindow === 'function', 'the window helper is not exported');
+  const payload = {
+    today: '2026-12-01',
+    verifiedOn: '2026-11-01',
+    count: 3,
+    events: [
+      { date: '2026-12-02', days: 1, kind: 'cpi' },
+      { date: '2026-12-04', days: 3, kind: 'jobs' },
+      { date: '2026-12-06', days: 5, kind: 'fomc' },
+    ],
+  };
+  const soon = macroWindow(payload, 3);
+  assert(soon.events.length === 2, `the strip kept ${soon.events.length} events`);
+  assert(soon.count === 2, 'the count does not follow the cut');
+  assert(soon.today === '2026-12-01' && soon.verifiedOn === '2026-11-01', 'the header fields were dropped');
+  assert(payload.events.length === 3, 'the source payload was mutated');
+  assert(macroWindow(payload, 7).events.length === 3, 'a wide window must keep everything');
+  assert(macroWindow(null, 3) === null, 'a missing payload must pass through');
+  assert(macroWindow({ events: 'nope' }, 3).events === 'nope', 'a malformed payload must pass through untouched');
+  const source = String(internals.DetailView);
+  assert(!source.includes('/macro?days=3'), 'the three-day request survived');
+  assert(source.includes("apiGet('/macro?days=7', signal)"), 'the seven-day request is gone');
+  assert(source.includes('macroWindow(macro.data, 3)'), 'the strip is not cut from the wider answer');
+  return 'one request, two windows';
+});
+
 console.log(`  ${passed}/${passed + failed} checks passed, ${failed} failed`);
 for (const line of failures) console.log(`  · ${line}`);
 report({ title: 'client', required: true, passed, failed, skipped: 0, skipReasons: [], failures, ok: failed === 0 });
