@@ -75,11 +75,14 @@ const THEMES = ['light', 'dark']
 // ------------------------------------------------------------------------ args
 
 const argv = process.argv.slice(2)
+// Each filter accumulates: `--width 1440 --width 640` and `--width 1440,640`
+// both mean two widths. Taking the last value silently shrank a whole matrix to
+// one column, and a run that renders one width still reports "all variants".
 const opts = {
-  width: null,
+  widths: [],
   height: null,
-  lang: null,
-  theme: null,
+  langs: [],
+  themes: [],
   probe: '',
   keepServer: false,
   serveOnly: false,
@@ -87,10 +90,10 @@ const opts = {
 }
 for (let i = 0; i < argv.length; i += 1) {
   const arg = argv[i]
-  if (arg === '--width') opts.width = Number(argv[++i])
+  if (arg === '--width') opts.widths.push(...String(argv[++i]).split(',').map(Number).filter((n) => n > 0))
   else if (arg === '--height') opts.height = Number(argv[++i])
-  else if (arg === '--lang') opts.lang = argv[++i]
-  else if (arg === '--theme') opts.theme = argv[++i]
+  else if (arg === '--lang') opts.langs.push(...String(argv[++i]).split(',').filter(Boolean))
+  else if (arg === '--theme') opts.themes.push(...String(argv[++i]).split(',').filter(Boolean))
   else if (arg === '--probe') opts.probe = argv[++i]
   else if (arg === '--keep-server') opts.keepServer = true
   else if (arg === '--serve-only') opts.serveOnly = true
@@ -105,9 +108,9 @@ if (opts.help) {
   console.log('see the header comment of scripts/qa-home.mjs')
   process.exit(0)
 }
-const widths = opts.width ? [opts.width] : WIDTHS
-const langs = opts.lang ? [opts.lang] : LANGS
-const themes = opts.theme ? [opts.theme] : THEMES
+const widths = opts.widths.length ? opts.widths : WIDTHS
+const langs = opts.langs.length ? opts.langs : LANGS
+const themes = opts.themes.length ? opts.themes : THEMES
 
 // ------------------------------------------------------------------ fixture data
 
@@ -129,6 +132,16 @@ function seedFixtureHome() {
     console.error(`qa-home: no market cache at ${from}; run the panel once (or point DSH_HOME at a home that has one)`)
     process.exit(1)
   }
+  // The real watchlist stores the name it was added with, so a fixture row built
+  // from a bare symbol renders the symbol twice and every width report is a lie.
+  // Read the cached quotes back and hand the rows the same names production has.
+  const cache = JSON.parse(fs.readFileSync(path.join(targetDir, 'market-cache.json'), 'utf8'))
+  for (const [key, entry] of Object.entries(cache)) {
+    if (!key.startsWith('quote:US:')) continue
+    const quote = (entry && entry.value) || {}
+    const symbol = key.slice('quote:US:'.length)
+    FIXTURE_NAMES.set(symbol, { name: quote.name || symbol, nameZh: quote.nameZh || null })
+  }
   return targetDir
 }
 
@@ -146,8 +159,13 @@ const logger = () => QUIET
  * needs the same method surface; the rows themselves are built by the shipped
  * `makeWatchlistItem`, so their shape is the production shape.
  */
+const FIXTURE_NAMES = new Map()
+
 function fixtureWatchlist(userId) {
-  const rows = WATCHLIST.map((symbol, index) => makeWatchlistItem({ symbol }, userId, index))
+  const rows = WATCHLIST.map((symbol, index) => {
+    const named = FIXTURE_NAMES.get(symbol) || {}
+    return makeWatchlistItem({ symbol, name: named.name, nameZh: named.nameZh }, userId, index)
+  })
   return {
     backend: 'fixture',
     async list() {
@@ -329,6 +347,19 @@ function homeHtml({ lang, theme, probe }) {
   window.__QA__ = ${JSON.stringify(config)}
   window.__QA_POSITIONS__ = ${JSON.stringify(POSITIONS)}
   window.__QA_ALERTS__ = ${JSON.stringify(ALERTS)}
+  // Every API call the panel makes, with its own start and duration: the panel's
+  // load time is the shape of this list, not a number someone remembers.
+  window.__QA_NET__ = []
+  window.__QA_FETCH0__ = window.fetch
+  window.fetch = function (input, init) {
+    const url = typeof input === 'string' ? input : (input && input.url) || String(input)
+    const rec = { url: url, t0: Math.round(performance.now()), ms: null, status: null }
+    window.__QA_NET__.push(rec)
+    return window.__QA_FETCH0__.apply(this, arguments).then(
+      (res) => { rec.ms = Math.round(performance.now() - rec.t0); rec.status = res.status; return res },
+      (err) => { rec.ms = Math.round(performance.now() - rec.t0); rec.status = 'ERR'; throw err },
+    )
+  }
   window.__ModuleLoader__ = {
     load: ({ id, factory }) => {
       window.__TM = factory((name) => {
@@ -435,6 +466,8 @@ function homeHtml({ lang, theme, probe }) {
   }
   function measure() {
     const out = { viewport: { w: window.innerWidth, h: window.innerHeight }, lang: window.__QA__.lang, theme: window.__QA__.theme }
+    out.net = (window.__QA_NET__ || []).map((rec) => ({ url: rec.url, t0: rec.t0, ms: rec.ms, status: rec.status }))
+    out.settledAt = Math.round(performance.now())
     if (window.__QA_ERROR__) out.error = window.__QA_ERROR__
     const doc = document.scrollingElement || document.documentElement
     out.page = { scrollWidth: doc.scrollWidth, clientWidth: doc.clientWidth, scrollHeight: doc.scrollHeight }
@@ -647,8 +680,30 @@ function parseMetrics(dom) {
 
 // ------------------------------------------------------------------------ main
 
+// The panel's load time is the shape of its own request list: calls that could
+// have run together but did not are the only real speed defect worth chasing.
+function networkLine(net = []) {
+  if (!net.length) return '  net 0 calls'
+  const calls = net.filter((rec) => rec.ms !== null).sort((a, b) => a.t0 - b.t0)
+  let end = 0
+  for (const rec of calls) end = Math.max(end, rec.t0 + rec.ms)
+  // Greedy chain: each hop starts only after the previous one finished.
+  const chain = []
+  let cursor = 0
+  for (const rec of calls) {
+    if (rec.t0 >= cursor) {
+      chain.push(`${rec.url.replace(/^\/api\/trading/, '')} ${rec.t0}→${rec.t0 + rec.ms}`)
+      cursor = rec.t0 + rec.ms
+    }
+  }
+  const parts = [`  net ${calls.length} calls · all settled ${end}ms`]
+  if (chain.length > 1) parts.push(`  net chain ${chain.join(' → ')}`)
+  return parts.join('\n')
+}
+
 function formatTable(metrics) {
   const lines = []
+  lines.push(networkLine(metrics.net))
   lines.push(`  page ${metrics.page.clientWidth}x${metrics.page.scrollHeight} scrollW ${metrics.page.scrollWidth}${metrics.horizontalOverflow ? '  ⚠ HORIZONTAL OVERFLOW' : ''}`)
   for (const gap of metrics.gaps || []) lines.push(`  gap ${gap.px}px  ${gap.between}`)
   for (const grid of metrics.grids || []) {

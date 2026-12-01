@@ -3503,6 +3503,42 @@ await check('detail news: the same 24-hour window the home card offers, on one s
   return 'detail news window ok';
 });
 
+await check('watchlist row: the name the reader actually reads', () => {
+  const both = { symbol: 'VGT', name: 'Vanguard Information Technology Index Fund ETF Shares', nameZh: '先锋信息技术 ETF' };
+  assert(internals.rowName(both, 'zh') === both.nameZh, 'chinese mode leads with the chinese name');
+  assert(internals.rowName(both, 'en') === both.name, 'english mode leads with the english name');
+  assert(internals.rowName({ symbol: 'VGT', name: 'Only English' }, 'zh') === 'Only English', 'no chinese name falls back to english');
+  assert(internals.rowName({ symbol: 'VGT', nameZh: '只有中文' }, 'en') === '只有中文', 'no english name falls back to chinese');
+  assert(internals.rowName({ symbol: 'VGT' }, 'zh') === 'VGT', 'a row with neither name shows its symbol');
+  assert(internals.rowNameTitle(both, 'zh') === `${both.nameZh} · ${both.name}`, 'the tooltip keeps both names');
+  assert(internals.rowNameTitle({ symbol: 'VGT', name: 'Only English' }, 'zh') === 'Only English', 'one name, one tooltip');
+  assert(source.includes("className: 'tm-row__name', title: rowNameTitle(item, lang)"), 'the cell uses the language-aware name');
+  assert(!source.includes('title: nameOf(item, item.symbol)'), 'the old english-first cell is gone');
+});
+
+await check('index tiles: the name a tile can hold, the title it cannot', () => {
+  const { indexTileName, indexFullName, INDEX_SHORT_NAME } = internals;
+  const dji = { symbol: '^DJI', name: 'Dow Jones Industrial Average', nameZh: '道琼斯工业平均' };
+  // English tiles print the desk name: the official title clipped in a 152px tile
+  // at every width the panel supports, and a truncated index name is a defect a
+  // reader cannot work around.
+  assert(indexTileName(dji, 'en') === 'Dow Jones', `dji english tile name, got ${indexTileName(dji, 'en')}`);
+  assert(indexFullName(dji, 'en') === 'Dow Jones Industrial Average', 'the tooltip keeps the official title');
+  // Chinese names already fit, so they are never shortened.
+  assert(indexTileName(dji, 'zh') === '道琼斯工业平均', `zh keeps the long name, got ${indexTileName(dji, 'zh')}`);
+  // An index outside the table is left exactly as the data source spells it.
+  const other = { symbol: '^ZZZ', name: 'Some Custom Composite' };
+  assert(indexTileName(other, 'en') === 'Some Custom Composite', `unknown index passes through, got ${indexTileName(other, 'en')}`);
+  // Falling back must never print a blank tile.
+  assert(indexTileName({ symbol: '^NDX' }, 'en') === 'Nasdaq-100', 'a symbol alone still gets a name');
+  assert(indexTileName({ name: 'Only A Name' }, 'en') === 'Only A Name', 'a nameless symbol still shows the name');
+  for (const [symbol, name] of Object.entries(INDEX_SHORT_NAME)) {
+    assert(name.length <= 18, `${symbol} short name "${name}" must fit one line of a 152px tile`);
+  }
+  assert(source.includes('indexTileName(item, lang)'), 'the tile renders the short name');
+  assert(source.includes('indexFullName(item, lang)'), 'the tooltip keeps the full name');
+});
+
 await check('index detail: an index with no fund says why nothing trades', () => {
   const css = internals.CSS;
   const zhT = internals.makeT('zh');
