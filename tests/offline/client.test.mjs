@@ -5031,6 +5031,21 @@ await check('detail: the tag box is a field, not a line of text', () => {
   return 'tag box matches the fields';
 });
 
+await check('detail: a position can be sold from the page you opened to think', () => {
+  const source = String(internals.DetailView);
+  const css = String(internals.CSS);
+  // The row back home could record a sale; the page you open to decide could not.
+  assert(source.includes('const preview = sellPosition(myCost, sellShares, sellPrice)'), 'the detail page does not price a sale');
+  assert(source.includes("className: 'tm-detail__sell'"), 'the detail sell controls have no container');
+  assert(source.includes('myCost && isNum(myCost.shares)'), 'the sell controls render without shares to sell');
+  assert(source.includes('disabled: !preview'), 'the sale can be recorded without a price');
+  assert(source.includes('addRealized(Object.assign({}, result.entry, { key: trackKey('), 'the sale never reaches the realized ledger');
+  assert(source.includes('setCost({ symbol, market: hint }, result.cost || { price: null, shares: null })'), 'the position is not reduced after a sale');
+  assert(source.includes("t('Fill in both fields to see what the sale realizes')"), 'the disabled sale does not say why');
+  assert(/\.tm-detail__sell \{[^}]*display: inline-flex/.test(css), 'the sell controls do not lay out as one group');
+  return 'sell on the detail page';
+});
+
 console.log(`  ${passed}/${passed + failed} checks passed, ${failed} failed`);
 for (const line of failures) console.log(`  · ${line}`);
 report({ title: 'client', required: true, passed, failed, skipped: 0, skipReasons: [], failures, ok: failed === 0 });
