@@ -3623,7 +3623,7 @@ await check('chart: a weekly bar is one click away where it is legible', () => {
   assert(source.includes('WEEKLY_RANGES'), 'weekly ranges are declared');
   assert(source.includes("ui.barSize === 'week' && WEEKLY_RANGES[range]"), 'the choice only applies where it is legible');
   assert(source.includes("interval=${barSize}"), 'the request sends the chosen interval');
-  assert(source.includes("setStore({ barSize: size })"), 'the choice is remembered');
+  assert(source.includes("setStore(saveViewPref({ barSize: size }))"), 'the choice is remembered');
 });
 
 await check('index detail: an index opens its own page, unit and all, with the fund one click away', async () => {
@@ -5065,6 +5065,41 @@ await check('alerts: the row chip carries the levels, not just the word', () => 
   assert(source.includes('`${t(\'alert\')} ${alertChipText'), 'the chip label does not join the bounds to the word');
   assert(/alertChipText\(watched, quote && quote\.currency\) \?/.test(source), 'the joined label is not conditional on having bounds');
   return 'row chip names its levels';
+});
+
+await check('chart: the time span is remembered, and a bad value falls back', () => {
+  const { readViewPref, saveViewPref, VIEW_PREF_KEY } = internals;
+  assert(typeof readViewPref === 'function' && typeof saveViewPref === 'function', 'the preference helpers are not exported');
+  assert(VIEW_PREF_KEY === 'tm-view-prefs', `the storage key changed: ${VIEW_PREF_KEY}`);
+
+  const store = new Map();
+  global.localStorage = {
+    getItem: (key) => (store.has(key) ? store.get(key) : null),
+    setItem: (key, value) => store.set(key, String(value)),
+    removeItem: (key) => store.delete(key),
+  };
+  try {
+    assert(readViewPref().range === undefined, 'an empty storage must not invent a range');
+    saveViewPref({ range: '1y', barSize: 'week' });
+    assert(readViewPref().range === '1y' && readViewPref().barSize === 'week', 'a saved span did not come back');
+    // Only the two fields this habit needs, validated on the way in.
+    saveViewPref({ range: '10y', barSize: 'month' });
+    assert(readViewPref().range === '1y' && readViewPref().barSize === 'week', 'an unknown span overwrote the saved one');
+    store.set(VIEW_PREF_KEY, 'not json');
+    assert(readViewPref().range === undefined, 'a broken value must fall back to nothing');
+    store.set(VIEW_PREF_KEY, JSON.stringify({ range: '3mo' }));
+    assert(readViewPref().range === '3mo' && readViewPref().barSize === undefined, 'a hand-written value was not read');
+  } finally {
+    delete global.localStorage;
+  }
+
+  // The store is seeded from that preference, so a reload opens where it closed.
+  // The seed lives in the module-level store, so assert the source of that helper
+  // pair rather than a component that does not own it.
+  assert(String(internals.readViewPref).includes('RANGES.indexOf(raw.range)'), 'the stored span is not validated on read');
+  assert(String(internals.DetailView).includes('setStore(saveViewPref({ range: key }))'), 'picking a span is not saved');
+  assert(String(internals.DetailView).includes('setStore(saveViewPref({ barSize: size }))'), 'picking a bar size is not saved');
+  return 'chart span remembered';
 });
 
 console.log(`  ${passed}/${passed + failed} checks passed, ${failed} failed`);
