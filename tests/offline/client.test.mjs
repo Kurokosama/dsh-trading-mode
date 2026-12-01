@@ -4435,6 +4435,27 @@ await check('reads: two cards asking for the same path share one request', async
   }
 });
 
+await check('narrow rows: the name gets a line of its own instead of a sliver', () => {
+  const { CSS: css } = internals;
+  // The 820px block that owns the row, not the first 820px media query in the sheet.
+  const at = css.indexOf("grid-template-areas: 'main tools' 'quote quote'");
+  assert(at > -1, 'the narrow row never stacks');
+  const from = css.lastIndexOf('@media (max-width: 820px)', at);
+  const to = css.indexOf('@media', at);
+  const block = css.slice(from, to);
+  assert(block.includes("grid-template-areas: 'main tools' 'quote quote'"), 'the narrow row spends one line on three columns');
+  assert(/\.tm-row__main \{ grid-area: main; \}/.test(block), 'the identity cell is not pinned to the first line');
+  assert(/\.tm-row__tools \{ grid-area: tools;/.test(block), 'the tools are not pinned to the first line');
+  assert(/\.tm-row__quote \{ grid-area: quote;/.test(block), 'the numbers are not moved to their own line');
+  assert(/\.tm-row__quote \{[^}]*justify-content: start/.test(block), 'the numbers line is not left-anchored beside the name');
+  assert(!/grid-template-columns: minmax\(0, 1fr\) max-content max-content/.test(block), 'the narrow block kept the three-column row');
+  // The wide rule has to stay untouched: this is a narrow-panel decision, not a redesign.
+  const wide = css.slice(0, from);
+  assert(/\.tm-row \{ display: grid; grid-template-columns: minmax\(0, 1fr\) max-content max-content;/.test(wide), 'the wide row lost its three columns');
+  const wideRow = wide.slice(wide.lastIndexOf('.tm-row {'), wide.indexOf('}', wide.lastIndexOf('.tm-row {')));
+  assert(!wideRow.includes('grid-template-areas'), `a grid area leaked into the wide row: ${wideRow}`);
+});
+
 console.log(`  ${passed}/${passed + failed} checks passed, ${failed} failed`);
 for (const line of failures) console.log(`  · ${line}`);
 report({ title: 'client', required: true, passed, failed, skipped: 0, skipReasons: [], failures, ok: failed === 0 });
