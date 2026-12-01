@@ -4806,6 +4806,36 @@ await check('watchlist toolbar: the secondary chips fold behind one 「更多」
   return 'toolbar folds';
 });
 
+await check('news: a feed that answers nothing says so instead of dropping the card', () => {
+  const { newsEmptyReason, ZH } = internals;
+  assert(typeof newsEmptyReason === 'function', 'the reason helper is not exported');
+
+  const full = newsEmptyReason([{ at: 1, title: 'a' }], [{ at: 1, title: 'a' }], null);
+  assert(full === null, 'a full feed still asked for an excuse');
+
+  const nothing = newsEmptyReason([], [], null);
+  assert(nothing === 'The feed answered with nothing — it may be rate limited, or this ticker had no story.', `empty feed said: ${nothing}`);
+
+  const filtered = newsEmptyReason([{ at: 1 }], [], null);
+  assert(filtered === 'Nothing in the last 24 hours — turn the filter off to see older headlines.', `filtered feed said: ${filtered}`);
+
+  const failed = newsEmptyReason([], [], new Error('boom'));
+  assert(failed === 'The news feed could not be reached.', `failed feed said: ${failed}`);
+
+  assert(newsEmptyReason(null, [], null) === null, 'a pending request was reported as empty');
+
+  for (const key of [nothing, filtered, failed]) {
+    assert(typeof ZH[key] === 'string' && ZH[key].length > 0, `missing zh copy for: ${key}`);
+  }
+
+  const source = String(internals.DetailView);
+  assert(source.includes('newsEmptyReason(newsPayload, newsRows, news.error)'), 'the card stopped asking why it is empty');
+  assert(source.includes("&force=1"), 'the retry does not bypass the cached empty answer');
+  assert(source.includes('setNewsTry((value) => value + 1)'), 'the retry button does not refetch');
+  assert(source.includes('news.error || Array.isArray(newsPayload)'), 'the card still disappears when the feed is empty');
+  return 'empty feed explained';
+});
+
 console.log(`  ${passed}/${passed + failed} checks passed, ${failed} failed`);
 for (const line of failures) console.log(`  · ${line}`);
 report({ title: 'client', required: true, passed, failed, skipped: 0, skipReasons: [], failures, ok: failed === 0 });
