@@ -5316,6 +5316,29 @@ await check('totals: the first day of history says what it is waiting for', () =
   return 'first-day chip explains itself';
 });
 
+await check('status: the header says where state lives, not the path where it lives', () => {
+  const { backendLabel, ZH } = internals;
+  const t = internals.makeT('zh');
+  assert(typeof backendLabel === 'function', 'the backend label helper is not exported');
+  assert(backendLabel('memory', t) === '仅内存', 'in-memory storage is not named');
+  assert(backendLabel('domain', t) === '宿主存储', 'the host storage backend is not named');
+  assert(backendLabel('file', t) === '本地文件', 'a bare file backend is not named');
+  assert(backendLabel('file:/var/lib/trading/market-cache.json', t) === '本地文件', 'a file backend printed its path');
+  assert(backendLabel('storage:profile', t) === '宿主存储', 'a storage backend is not named');
+  assert(backendLabel('', t) === '—', 'a missing backend must print a dash');
+  assert(backendLabel(null, t) === '—', 'a null backend must print a dash');
+  assert(backendLabel('something-new', t) === 'something-new', 'an unknown backend must pass through');
+
+  // StatusStrip is not exported through _internals, so read the module itself.
+  const source = readFileSync(path.join(PLUGIN, 'lib/client.js'), 'utf8');
+  assert(source.includes('backendLabel(cacheBackend, t)'), 'the line still prints the raw cache id');
+  assert(source.includes('backendLabel(watchlistBackend, t)'), 'the line still prints the raw watchlist id');
+  assert(source.includes('title: metaTitle'), 'the raw identifiers are no longer reachable on hover');
+  assert(/const metaTitle = t\('cache: \{cache\}/.test(source), 'the tooltip is not built from the raw ids');
+  assert(ZH['memory only'] === '仅内存' && ZH['local file'] === '本地文件' && ZH['host storage'] === '宿主存储', 'the labels have no translation');
+  return 'backend labels';
+});
+
 console.log(`  ${passed}/${passed + failed} checks passed, ${failed} failed`);
 for (const line of failures) console.log(`  · ${line}`);
 report({ title: 'client', required: true, passed, failed, skipped: 0, skipReasons: [], failures, ok: failed === 0 });
