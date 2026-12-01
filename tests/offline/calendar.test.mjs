@@ -120,6 +120,29 @@ await suite.check('one dead date does not sink the whole window', async () => {
   assert.match(window.failed[0].error, /timed out/);
 });
 
+await suite.check('a window fetches its dates a few at a time, in date order', async () => {
+  const cal = new EarningsCalendar();
+  let inFlight = 0;
+  let peak = 0;
+  const seen = [];
+  cal.day = async (date) => {
+    inFlight += 1;
+    peak = Math.max(peak, inFlight);
+    seen.push(date);
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    inFlight -= 1;
+    return { date, asOf: date, events: [{ symbol: 'DDD', name: 'D', session: 'pre', marketCap: 1, epsForecast: null, analysts: null, fiscalQuarterEnding: null, lastYearEPS: null, lastYearReport: null }], source: 'stub', timestamp: 0 };
+  };
+  const window = await cal.window({ from: '2026-11-02', days: 10 });
+  assert.equal(window.dates.length, 10, 'ten weekdays');
+  assert.equal(window.events.length, 10);
+  assert.ok(peak > 1, `the dates should overlap instead of queueing, peak was ${peak}`);
+  assert.ok(peak <= 6, `no more than six dates in flight, peak was ${peak}`);
+  assert.deepEqual(window.dates, ['2026-11-02', '2026-11-03', '2026-11-04', '2026-11-05', '2026-11-06', '2026-11-09', '2026-11-10', '2026-11-11', '2026-11-12', '2026-11-13']);
+  assert.deepEqual(window.events.map((e) => e.date), window.dates, 'events stay in date order whatever the fetch order was');
+  assert.equal(seen.length, 10);
+});
+
 // The exit code is what the runner reads, so it has to come from the finished
 // result: handing over the suite object returned 0 even after a failure, which
 // made this file's checks decorative.
