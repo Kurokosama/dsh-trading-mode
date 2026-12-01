@@ -5102,6 +5102,51 @@ await check('chart: the time span is remembered, and a bad value falls back', ()
   return 'chart span remembered';
 });
 
+await check('totals: the line names the position that moved the book today', () => {
+  const { topMover, trackKey, ZH } = internals;
+  // positionOf() reads quote.change for the session move, not the previous close.
+  const quote = (price, change, currency = 'USD') => ({ price, change, changePct: change, currency });
+  const cost = (shares, price = 50) => ({ shares, price });
+  const row = (symbol, q, c) => ({ symbol, market: 'US', quote: q, cost: c });
+  const book = (...pairs) => Object.fromEntries(pairs);
+
+  const rows = [
+    row('AAA', quote(110, 10), cost(10)), // today +100
+    row('BBB', quote(90, -10), cost(100)), // today −1000: the bigger move, in the other direction
+    row('CCC', quote(101, 1), cost(1)), // today +1
+    row('DDD', quote(120, 20), cost(1)), // today +20
+  ];
+  const costs = book(
+    [trackKey({ symbol: 'AAA', market: 'US' }), cost(10)],
+    [trackKey({ symbol: 'BBB', market: 'US' }), cost(100)],
+    [trackKey({ symbol: 'CCC', market: 'US' }), cost(1)],
+    [trackKey({ symbol: 'DDD', market: 'US' }), cost(1)],
+  );
+
+  const best = topMover(rows, costs, 'USD');
+  assert(best && best.symbol === 'BBB', `the biggest move is a loss here, got ${best && best.symbol}`);
+  assert(best.today === -1000, `the mover's money is wrong: ${best.today}`);
+
+  // A different currency has its own denominator and must not leak in.
+  const mixed = [...rows, { symbol: 'HK', market: 'HK', quote: quote(200, 50, 'HKD'), cost: cost(100) }];
+  const hkCosts = Object.assign({}, costs, { [trackKey({ symbol: 'HK', market: 'HK' })]: cost(100) });
+  assert(topMover(mixed, hkCosts, 'USD').symbol === 'BBB', 'a HKD position won the USD book');
+
+  // Nothing to report is null, not a zero chip.
+  assert(topMover([], {}, 'USD') === null, 'an empty book has no mover');
+  assert(topMover([row('Z', quote(100, 0), cost(5))], {}, 'USD') === null, 'a flat day has no mover');
+  assert(topMover([row('Z', null, cost(5))], {}, 'USD') === null, 'a missing quote has no mover');
+  assert(topMover(null, null, 'USD') === null, 'a null row list is safe');
+
+  const source = String(internals.WatchlistCard);
+  assert(source.includes('topMover(rows, costs, bucket.currency)'), 'the chip does not read the mover for its own currency');
+  assert(source.includes("t(mover.today > 0 ? 'Top mover' : 'Top drag')"), 'the chip no longer says whether the mover helped or hurt');
+  assert(source.includes('The position that moved the book the most today'), 'the chip lost its explanation');
+  assert(String(internals.CSS).includes('.tm-portfolio__mover {'), 'the mover chip has no style');
+  assert(ZH['Top mover'] === '最大贡献' && ZH['Top drag'] === '最大拖累', 'the mover labels have no translations');
+  return 'top mover named';
+});
+
 console.log(`  ${passed}/${passed + failed} checks passed, ${failed} failed`);
 for (const line of failures) console.log(`  · ${line}`);
 report({ title: 'client', required: true, passed, failed, skipped: 0, skipReasons: [], failures, ok: failed === 0 });
