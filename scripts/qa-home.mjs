@@ -71,6 +71,9 @@ const DCA_PLANS = [
   // months behind" path is on screen. Relative to the run day: a literal month
   // would read differently every time the fixture ages.
   { symbol: 'SCHG', market: 'US', amount: 80, day: 10, lastMonth: monthsAgo(3) },
+  // A plan for a symbol that is not in the watchlist: recording a buy for it must
+  // not vanish silently, so the row has to offer to add the symbol instead.
+  { symbol: 'AAON', market: 'US', amount: 60, day: 20, lastMonth: '' },
 ]
 
 const POSITIONS = {

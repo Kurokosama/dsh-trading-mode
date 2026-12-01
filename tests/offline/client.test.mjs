@@ -4362,7 +4362,7 @@ await check('recurring buys: the day, the month and the average survive arithmet
   const html = renderToString(h(DcaCard, { rows: [], costs: {}, onCost() {}, onOpen() {} }));
   assert(!/tm-input/.test(html), 'the card does not add a second search field to the page');
   assert((html.match(/tm-dca__input/g) || []).length >= 3, 'symbol, amount and day are one row of fields');
-  assert(source.includes('h(DcaCard, { rows, costs, onCost: updateCost, onOpen })'), 'the home page renders the card');
+  assert(source.includes('h(DcaCard, { rows, costs, onCost: updateCost, onOpen, onAdd: addSymbol })'), 'the home page renders the card and lets it add a symbol');
   assert(source.includes('onCost(record, nextCost)'), 'recording a fill writes the cost basis, not just the month');
   assert(source.includes('tm-dca'), 'plans persist under their own key');
   return 'the plan clamps its day, counts its month, averages its fills and drops half-written rows';
@@ -4914,6 +4914,21 @@ await check('ledger: the realized record can leave the browser and be cleared on
   assert(ZH['Press again to clear'] === '再按一次清空', 'the armed label has no translation');
   assert(ZH['Download the ledger as a spreadsheet'] === '把已实现账本下载成表格', 'the export tooltip has no translation');
   return 'ledger export and clear';
+});
+
+await check('recurring buys: a plan outside the watchlist offers to join it', () => {
+  const source = String(internals.DcaCard);
+  // The table only looks up rows, so a cost recorded for a symbol that is not in
+  // the watchlist is invisible: no row, no total, no note. The card has to say so.
+  assert(source.includes('const owned = new Set('), 'the card no longer knows what the watchlist holds');
+  assert(source.includes('!owned.has(plan.symbol) && onAdd'), 'a plan outside the watchlist looks like every other plan');
+  assert(source.includes("className: 'tm-dca__flag'"), 'the offer to add the symbol has no element');
+  assert(source.includes('onAdd({ symbol: plan.symbol, market: plan.market })'), 'the flag does not hand the symbol to the watchlist');
+  assert(String(internals.HomeView).includes('h(DcaCard, { rows, costs, onCost: updateCost, onOpen, onAdd: addSymbol })'), 'the home view stopped passing the add handler');
+  assert(String(internals.CSS).includes('.tm-dca__flag {'), 'the flag has no style');
+  assert(internals.ZH['Add to watchlist'] === '加入自选', 'the flag has no translation');
+  assert(internals.ZH['A recorded buy shows up only once its symbol is in the watchlist'].includes('不会出现在表格中'), 'the warning does not explain what goes wrong');
+  return 'out-of-watchlist plans are flagged';
 });
 
 console.log(`  ${passed}/${passed + failed} checks passed, ${failed} failed`);
