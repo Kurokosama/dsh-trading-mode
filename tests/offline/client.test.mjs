@@ -5015,6 +5015,22 @@ await check('alerts: the state line names the rule that fired, in both languages
   return 'fired rule named';
 });
 
+await check('detail: the tag box is a field, not a line of text', () => {
+  const css = String(internals.CSS);
+  const rule = (css.match(/\.tm-detail__tag-add \{[^}]*\}/) || [''])[0];
+  assert(rule, 'the tag input lost its rule');
+  // The alert fields on the same page are 27px tall; an 18px box beside them
+  // reads as a label that happens to be editable.
+  assert(/min-height: 27px/.test(rule), `the tag box is not the height of the other fields: ${rule}`);
+  assert(/box-sizing: border-box/.test(rule), 'the tag box does not include its border in that height');
+  assert(/width: 132px/.test(rule), 'the tag box lost its width');
+  assert(/border-radius: 8px/.test(rule), 'the tag box is not drawn like the other fields');
+  assert(/color-mix\(in srgb, var\(--tm-text, #ffffff\) 22%, transparent\)/.test(rule), 'the tag box border is not the field border');
+  assert(!/border-radius: 999px/.test(rule), 'the tag box is still a pill while every other field is a rectangle');
+  assert(!/background: var\(--dsw-alias-layer-1/.test(rule), 'the tag box still paints an unmapped host layer');
+  return 'tag box matches the fields';
+});
+
 console.log(`  ${passed}/${passed + failed} checks passed, ${failed} failed`);
 for (const line of failures) console.log(`  · ${line}`);
 report({ title: 'client', required: true, passed, failed, skipped: 0, skipReasons: [], failures, ok: failed === 0 });
