@@ -876,6 +876,66 @@ await suite.check('bootstrap: the first paint carries chains, and rows carry onl
   return 'chains only, meta trimmed to stale + reason';
 });
 
+await suite.check('watchlist rows: a quote is cut to the fields the list paints', async () => {
+  const { api } = buildApi();
+  await call(api, { method: 'POST', url: '/api/trading/watchlist', body: { symbol: 'AAPL' } });
+  const boot = await call(api, { method: 'GET', url: '/api/trading/bootstrap' });
+  const row = boot.payload.value.items.find((item) => item.symbol === 'AAPL');
+  assert.ok(row, 'the row is missing from the first paint');
+  assert.deepEqual(
+    Object.keys(row.quote).sort(),
+    ['currency', 'price', 'symbol', 'timestamp'],
+    'the row carries fields no screen paints',
+  );
+  for (const dropped of ['open', 'high', 'low', 'previousClose', 'volume', 'source', 'provider', 'delaySeconds', 'freshness', 'name', 'exchange', 'nameZh']) {
+    assert.equal(row.quote[dropped], undefined, `the row still carries ${dropped}`);
+  }
+  // The three optional fields survive when a quote has them: a pre-market
+  // block and a stale flag are exactly what the row prints.
+  const rich = {
+    ...fakeService(),
+    getQuote: async (symbol) => ({
+      data: {
+        symbol, market: 'US', currency: 'USD', price: 230.1, change: 1.2, changePct: 0.52,
+        timestamp: Date.now(), open: 229, high: 231, low: 228, previousClose: 228.9,
+        volume: 1234, source: 'fake', provider: 'fake', delaySeconds: 15, freshness: 'live',
+        name: 'Apple Inc.', exchange: 'NASDAQ', nameZh: '苹果', stale: true,
+        extended: { session: 'pre', price: 231.4, change: 1.3, changePct: 0.56 },
+      },
+      meta: { stale: true, staleReason: 'closed', marketOpen: false },
+    }),
+  };
+  const richApi = buildApi({ service: rich });
+  await call(richApi.api, { method: 'POST', url: '/api/trading/watchlist', body: { symbol: 'MSFT' } });
+  const richBoot = await call(richApi.api, { method: 'GET', url: '/api/trading/bootstrap' });
+  const richRow = richBoot.payload.value.items.find((item) => item.symbol === 'MSFT');
+  assert.deepEqual(
+    Object.keys(richRow.quote).sort(),
+    ['change', 'changePct', 'currency', 'extended', 'market', 'price', 'stale', 'symbol', 'timestamp'],
+    'the keep-list dropped a field the row can print',
+  );
+  assert.equal(richRow.quote.extended.price, 231.4, 'the pre-market block is painted, so it must survive');
+  assert.equal(richRow.quote.stale, true);
+  assert.equal(richRow.quote.open, undefined);
+  // The detail page reads /quote/<symbol>, so it must keep the whole object.
+  const detail = await call(api, { method: 'GET', url: '/api/trading/quote/AAPL?market=US' });
+  assert.equal(detail.status, 200);
+  const quote = detail.payload.value.data;
+  assert.deepEqual(
+    Object.keys(quote).sort(),
+    ['currency', 'exchange', 'name', 'nameZh', 'price', 'symbol', 'timestamp'],
+    'the single-symbol route must keep every field it was given',
+  );
+  assert.equal(quote.name, 'Apple Inc.', 'the name the list drops still belongs to the detail page');
+  // A list quote is never null-safe by accident: a failing quote still yields null.
+  const broken = buildApi({ service: { ...fakeService(), getQuote: async () => { throw new Error('gone'); } } });
+  await call(broken.api, { method: 'POST', url: '/api/trading/watchlist', body: { symbol: 'AAL' } });
+  const sad = await call(broken.api, { method: 'GET', url: '/api/trading/bootstrap' });
+  const dead = sad.payload.value.items.find((item) => item.symbol === 'AAL');
+  assert.equal(dead.quote, null, 'a failed quote must stay null, not an empty object');
+  return 'list quote trimmed';
+});
+
 await suite.check('redactDiagnostic keeps identifiers while hiding infrastructure', () => {
   assert.equal(redactDiagnostic('https://push2.eastmoney.com/api/qt/stock/get?secid=1.600519&f=1'), 'https://push2.eastmoney.com/…');
   assert.equal(redactDiagnostic('failed at 10.0.0.7:443'), 'failed at [redacted-ip]:443');
