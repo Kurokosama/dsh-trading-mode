@@ -847,6 +847,35 @@ await suite.check('earnings: the calendar route answers, and a symbol filter kee
   return 'route answers one list; the symbol filter shrinks it';
 });
 
+await suite.check('bootstrap: the first paint carries chains, and rows carry only the staleness they print', async () => {
+  const chains = { US: { primary: 'fake', chain: ['fake'] } };
+  const service = {
+    ...fakeService(),
+    chains: () => chains,
+    status: () => ({ providers: [{ id: 'fake', healthy: true }], chains, cache: { entries: 12 }, counters: { briefs: 0 } }),
+  };
+  const { api } = buildApi({ service });
+  await call(api, { method: 'POST', url: '/api/trading/watchlist', body: { symbol: 'AAPL' } });
+  const boot = await call(api, { method: 'GET', url: '/api/trading/bootstrap' });
+  assert.equal(boot.status, 200);
+  const value = boot.payload.value;
+  assert.deepEqual(value.chains, chains, 'the footer line needs the chain head');
+  assert.equal(value.status, undefined, 'the whole status blob belongs to /status, not the first paint');
+  const row = value.items.find((item) => item.symbol === 'AAPL');
+  assert.ok(row, 'bootstrap lost the watchlist row');
+  assert.deepEqual(
+    Object.keys(row.quoteMeta).sort(),
+    ['stale', 'staleReason'],
+    'a row only asks whether its price is stale, and why',
+  );
+  assert.equal(row.quoteMeta.stale, false);
+  // A service without the cheap accessor still answers, so an older host keeps working.
+  const legacy = buildApi({ service: { ...fakeService(), status: () => ({ chains }) } });
+  const fallback = await call(legacy.api, { method: 'GET', url: '/api/trading/bootstrap' });
+  assert.deepEqual(fallback.payload.value.chains, chains, 'the status fallback stopped answering');
+  return 'chains only, meta trimmed to stale + reason';
+});
+
 await suite.check('redactDiagnostic keeps identifiers while hiding infrastructure', () => {
   assert.equal(redactDiagnostic('https://push2.eastmoney.com/api/qt/stock/get?secid=1.600519&f=1'), 'https://push2.eastmoney.com/…');
   assert.equal(redactDiagnostic('failed at 10.0.0.7:443'), 'failed at [redacted-ip]:443');

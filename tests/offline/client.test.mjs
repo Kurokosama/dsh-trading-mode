@@ -4478,6 +4478,17 @@ await check('narrow rows: the name gets a line of its own instead of a sliver', 
   assert(!wideRow.includes('grid-template-areas'), `a grid area leaked into the wide row: ${wideRow}`);
 });
 
+await check('first paint: the footer reads chains instead of the status blob', () => {
+  assert(
+    /Object\.keys\(data\.chains \|\| \{\}\)/.test(source),
+    'the footer should read the small chains payload the first paint sends',
+  );
+  assert(
+    !/data\.status\.chains/.test(source),
+    'the footer must not reach into the full status blob any more',
+  );
+});
+
 await check('sales: a sale prices itself against the average and lands in a ledger', () => {
   const { sellPosition, realizedTotals, sellDraftOf, readRealized, writeRealized } = internals;
   // Half the position: the average never moves, because selling shares cannot
