@@ -4868,6 +4868,19 @@ await check('watchlist rows: the position meter shows its track and its percenta
   return 'position meter legible';
 });
 
+await check('detail news: a card with nothing in it stops pretending to be a column', () => {
+  const source = String(internals.DetailView);
+  // The two-column grid stretches every card to the tallest in its row, which
+  // turned one empty sentence into half a screen of bordered nothing.
+  assert(source.includes("className: 'tm-card--news' + (newsRows.length ? '' : ' tm-card--news--empty')"), 'the news card no longer marks its empty state');
+  assert(String(internals.CSS).includes('.tm-card--news--empty { align-self: start; }'), 'the empty news card still stretches to the grid row');
+
+  // A feed with rows must keep the default stretch, so the modifier is conditional.
+  assert(/' tm-card--news--empty'/.test(source), 'the empty modifier vanished from the markup');
+  assert(source.includes('newsRows.length ?'), 'the modifier is not tied to whether there are rows');
+  return 'empty news card sized to its content';
+});
+
 console.log(`  ${passed}/${passed + failed} checks passed, ${failed} failed`);
 for (const line of failures) console.log(`  · ${line}`);
 report({ title: 'client', required: true, passed, failed, skipped: 0, skipReasons: [], failures, ok: failed === 0 });
