@@ -5046,6 +5046,27 @@ await check('detail: a position can be sold from the page you opened to think', 
   return 'sell on the detail page';
 });
 
+await check('alerts: the row chip carries the levels, not just the word', () => {
+  const { alertChipText } = internals;
+  assert(typeof alertChipText === 'function', 'the compact chip text is not exported');
+
+  // Direction without a word, so the chip fits beside the price in a row.
+  assert(alertChipText({ above: 260 }) === '↑260.00', `an upper bound reads ${alertChipText({ above: 260 })}`);
+  assert(alertChipText({ below: 250 }) === '↓250.00', `a lower bound reads ${alertChipText({ below: 250 })}`);
+  assert(alertChipText({ loss: 20 }) === '−20%', `a drawdown reads ${alertChipText({ loss: 20 })}`);
+  assert(alertChipText({ move: 5 }) === '±5%', `a daily move reads ${alertChipText({ move: 5 })}`);
+  assert(alertChipText({ stop: 240 }) === '⏹240.00', `an armed stop reads ${alertChipText({ stop: 240 })}`);
+  assert(alertChipText({ above: 260, move: 5 }) === '↑260.00 ±5%', 'two rules lost their order');
+  assert(alertChipText(null) === '' && alertChipText({}) === '', 'an empty watch printed something');
+
+  const source = String(internals.WatchRow);
+  assert(source.includes('alertChipText(watched, quote && quote.currency)'), 'the chip does not read the bounds');
+  // The label is the word plus the compact bounds, falling back to the word alone.
+  assert(source.includes('`${t(\'alert\')} ${alertChipText'), 'the chip label does not join the bounds to the word');
+  assert(/alertChipText\(watched, quote && quote\.currency\) \?/.test(source), 'the joined label is not conditional on having bounds');
+  return 'row chip names its levels';
+});
+
 console.log(`  ${passed}/${passed + failed} checks passed, ${failed} failed`);
 for (const line of failures) console.log(`  · ${line}`);
 report({ title: 'client', required: true, passed, failed, skipped: 0, skipReasons: [], failures, ok: failed === 0 });
