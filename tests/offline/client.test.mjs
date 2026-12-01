@@ -3497,10 +3497,29 @@ await check('detail news: the same 24-hour window the home card offers, on one s
   assert(zh('Show only the last 24 hours').includes('24'), 'the tooltip says what the window is');
   // The card filters through the same helper the home feed uses, and remembers
   // the choice per browser rather than per symbol.
-  assert(source.includes('const newsRows = newsToday && Array.isArray(news.data) ? recentNews(news.data)'), 'the card must reuse recentNews');
+  assert(source.includes('const newsPayload = envelope(news.data)'), 'the card unwraps the { data, meta } answer first');
+  assert(source.includes('recentNews(newsPayload)'), 'the card must reuse recentNews');
   assert(source.includes("window.localStorage.setItem('tm-news-today'"), 'the choice has to outlive the page');
   assert(source.includes("'aria-pressed': newsToday ? 'true' : 'false'"), 'the chip is a toggle, so it says so');
   return 'detail news window ok';
+});
+
+await check('detail top: quote, profile and news arrive inside an envelope', () => {
+  const { envelope } = internals;
+  const quote = { symbol: 'GOOGL', price: 297.69, change: 2.53, changePct: 0.86, timestamp: 1796139601000 };
+  assert(envelope({ data: quote, meta: { source: 'yahoo' } }) === quote, 'a { data, meta } body unwraps to the quote itself');
+  assert(envelope(quote) === quote, 'a body without meta is handed back untouched');
+  assert(envelope(null) === null && envelope(undefined) === undefined, 'nothing stays nothing');
+  assert(Array.isArray(envelope([1, 2])), 'an array is not an envelope, so lists keep working');
+  const hollow = { data: [1], meta: null };
+  assert(envelope(hollow) === hollow, 'a null meta does not mark an envelope');
+  assert(envelope({ data: quote, meta: {} }) === quote, 'any meta object marks the envelope');
+  // The three reads that used to stop one level too shallow.
+  assert(source.includes('const data = envelope(quote.data)'), 'the headline price reads through the envelope');
+  assert(source.includes('const company = envelope(profile.data) || {}'), 'the company reads through the envelope');
+  assert(source.includes('isNum(sectorQuote.changePct)'), 'the sector line reads the unwrapped quote');
+  assert(!source.includes('sectorQuote.data && isNum(sectorQuote.data.changePct)'), 'the shallow sector read is gone');
+  return 'detail envelopes ok';
 });
 
 await check('watchlist row: the name the reader actually reads', () => {
